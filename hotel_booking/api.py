@@ -1,7 +1,9 @@
+# hotel_booking/api.py
 """The HTTP API: three endpoints that turn HTTP requests into BookingService calls and back,
 and GET /stats with what the searches cost.
 
-It lives outside the four modules and uses only their public contracts.
+It lives outside the four modules and uses only their public contracts. api_run.py decides
+which store the endpoints use, through unit_of_work.
 """
 from __future__ import annotations
 
@@ -17,15 +19,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from hotel_booking.api_cache import AvailabilityCache
-from hotel_booking.reservations import (
-    BookingResult, BookingService, DateRange, Guest, Reservation, ReservationStore,
-)
+from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationStore
 from hotel_booking.rooms import Room
 
-# One request's work: "with unit_of_work() as service:" gives the endpoint a BookingService.
+# One request's work: "with unit_of_work() as service:" gives the endpoint a BookingService,
+# and whatever changed is saved when the with-block ends.
 UnitOfWork = Callable[[], AbstractContextManager[BookingService]]
 
-CONTRACT = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
 FIELDS = ("guestName", "guestEmail", "room", "checkIn", "checkOut")
 BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut."
 DATE_DETAIL = "checkIn and checkOut must be dates such as 2026-11-12."
@@ -112,7 +112,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
 
     @app.get("/openapi.yaml")
     def contract() -> Response:
-        return Response(CONTRACT.read_text(encoding="utf-8"), media_type="application/yaml")
+        return Response(Path("docs/openapi.yaml").read_text(encoding="utf-8"), media_type="application/yaml")
 
     @app.get("/stats")
     def read_stats() -> JSONResponse:
@@ -153,12 +153,12 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
 
     @app.post("/reservations")
     def reserve(body: Any = Body(None)) -> JSONResponse:
-        if not isinstance(body, dict) or not all(isinstance(body.get(f), str) and body[f] for f in FIELDS):
+        if not isinstance(body, dict) or not all(isinstance(body.get(field), str) and body[field] for field in FIELDS):
             return problem(400, "InvalidRequest", BODY_DETAIL)
         check_in, check_out = parse_date(body["checkIn"]), parse_date(body["checkOut"])
         if check_in is None or check_out is None:
             return problem(400, "InvalidDates", DATE_DETAIL)
-        room = next((r for r in rooms if r.number == body["room"]), None)
+        room = next((room for room in rooms if room.number == body["room"]), None)
         if room is None:
             return problem(400, "UnknownRoom", f"There is no room {body['room']}.")
 

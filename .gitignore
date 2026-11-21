@@ -2,3 +2,11 @@
 .idea/
 __pycache__/
 *.pyc
+.pytest_cache/
+.coverage
+
+# JMeter: keep search.jmx and the dates files; the results and reports are regenerated
+jmeter.log
+jmeter/*.log
+jmeter/*.jtl
+jmeter/report-*/

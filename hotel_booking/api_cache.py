@@ -1,3 +1,8 @@
+"""The cache for the free-room search (P08): cache-aside in Redis, with a TTL and a version.
+
+PostgreSQL is the source of truth. Redis keeps copies of search answers for 30 seconds.
+Booking and cancelling never read the cache.
+"""
 from __future__ import annotations
 
 from typing import Protocol

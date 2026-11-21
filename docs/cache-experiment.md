@@ -40,4 +40,17 @@ R8 only (fresh). Omar still gets 409.
   POST /reservations: several questions per booking, and they must be exact.
   That is the next bottleneck: P09.  
 
+## Measurements
+
+1,000 searches for 12–14 Nov, one after another, with tools/measur.py.
+Times from my laptop; yours will differ.
+
+| Run | Searches | Database queries | Cache hits | Average | p95 |
+|---|---|---|---|---|---|
+| No cache | 1,000 | 2,000 | 0 | 1.3 ms | 1.5 ms |
+| Cache-aside, TTL 30 s | 1,000 | 2 | 999 | 0.8 ms | 1.2 ms |
+
+S1 asks for p95 ≤ 1 second: both runs meet it here, with two rooms and one user.
+The cache removes 1,998 of 2,000 database queries. With 40 rooms it would remove
+39,960 of 40,000.
 
