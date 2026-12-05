@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.1.0
+  version: 1.2.0
   description: Search free rooms, book a room and cancel a reservation.
 servers:
   - url: http://localhost:5080
@@ -48,15 +48,15 @@ paths:
   /stats:
     get:
       operationId: getStats
-      summary: What the searches cost since the app started
-      description: Four counters for measuring the search. They start at 0 when the app starts and count this running app only (each instance has its own). databaseQueries counts every question the reservation store sends to PostgreSQL.
+      summary: What the searches and the confirmations cost since the app started
+      description: Four counters for measuring the search and four for the confirmation queue (P10). They start at 0 when the app starts and count this running app only (each instance has its own). databaseQueries counts every question the reservation store sends to PostgreSQL.
       responses:
         "200":
-          description: The four counters.
+          description: The eight counters.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Stats" }
-              example: { searches: 1000, databaseQueries: 2000, cacheHits: 0, cacheMisses: 0 }
+              example: { searches: 1000, databaseQueries: 2000, cacheHits: 0, cacheMisses: 0, notificationsAccepted: 11, notificationsRejected: 19, notificationsCompleted: 0, notificationsQueued: 10 }
   /reservations:
     post:
       operationId: reserve
@@ -125,6 +125,10 @@ components:
         databaseQueries: { type: integer, minimum: 0, description: Questions the reservation store sent to PostgreSQL. }
         cacheHits: { type: integer, minimum: 0, description: Searches answered from a copy in Redis. }
         cacheMisses: { type: integer, minimum: 0, description: Searches that found no copy and asked PostgreSQL. }
+        notificationsAccepted: { type: integer, minimum: 0, description: Confirmations put in the queue. accepted + rejected = confirmations asked for. }
+        notificationsRejected: { type: integer, minimum: 0, description: Confirmations refused because the queue was full (or the app was shutting down). The booking was still saved. }
+        notificationsCompleted: { type: integer, minimum: 0, description: Confirmations a worker has finished sending. }
+        notificationsQueued: { type: integer, minimum: 0, description: Confirmations waiting in the queue now; never more than the capacity. }
     ReservationRequest:
       type: object
       required: [guestName, guestEmail, room, checkIn, checkOut]
@@ -140,7 +144,7 @@ components:
       properties:
         id: { type: string, example: R101 }
         status: { type: string, enum: [Confirmed] }
-        notificationFailed: { type: boolean }
+        notificationFailed: { type: boolean, description: "true when the confirmation could not be queued (queue full); the reservation is saved anyway (R6)." }
     Problem:
       type: object
       required: [title, status, detail]

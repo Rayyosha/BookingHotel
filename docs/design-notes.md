@@ -110,3 +110,30 @@ Booking never reads the cache: BookingService always asks PostgreSQL.
 - race_http.py, one instance and two instances (HOTEL_SLOW_STEP=1): one 201, one 409, one Confirmed row
 - psql INSERT of an overlapping row: conflicting key value violates exclusion constraint "reservations_no_overlap"
 
+
+# P10 design notes
+
+## Before
+- HOTEL_EMAIL_SECONDS=1: a booking takes ~1.02 s (docs/queue-trace.md), the booking itself a few ms.
+
+## Queue
+- `QueuedNotificationSender` in notifications/internal.py wraps the `NotificationSender` contract; BookingService is not edited (S5).
+- `NotificationCounts` is part of the Notifications contract; GET /stats shows notificationsAccepted, notificationsRejected,
+  notificationsCompleted, notificationsQueued next to the cache counters.
+- Capacity HOTEL_QUEUE_CAPACITY (default 10), HOTEL_WORKERS (default 1). A full queue refuses the confirmation, never the booking.
+
+## Concurrency model
+Chosen: bounded queue + worker. The work is independent, short, waits on I/O, and nobody waits for its result.
+1. Actor: rejected, each confirmation has no identity or state of its own to protect.
+2. Reactive pipeline: rejected, single items, no stream to transform; the bound already gives backpressure.
+3. Fork–join: rejected, there is no large job to split and nobody joins the result.
+4. Structured concurrency: rejected, it keeps the email inside the request's scope, the thing we remove.
+5. STM: rejected, there is no shared memory to update together beyond one queue and four counters.
+
+Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P17: transactional outbox).
+
+## After
+- Checks: 19 tests green (9 booking + 7 API + 3 queue), 3 import-linter contracts kept = 22
+- Burst of 30, capacity 10: {"accepted":11,"rejected":19,"completed":0,"queued":10}, all 30 bookings 201
+- Ctrl+C drains (11.1 s for 10 queued); kill -9 loses the queue
+- Demo: the same nine lines; race: "Only one guest has R7."

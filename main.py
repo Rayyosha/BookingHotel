@@ -4,6 +4,10 @@
   python main.py --demo      the P06 demo, on a list in memory (no Docker needed)
   python main.py --race      the race, on a list in memory: since P09 only one guest gets R7
 
+P10: confirmations go through a bounded queue. HOTEL_EMAIL_SECONDS makes every email that slow,
+HOTEL_QUEUE_CAPACITY bounds the queue (default 10), HOTEL_WORKERS sets the senders (default 1).
+Ctrl+C drains the queue before the app exits; kill -9 does not (see docs/queue-trace.md).
+
 HOTEL_SLOW_STEP makes every booking wait that many seconds between checking and saving, which is
 what makes the race in tools/race_http.py happen on every run instead of now and then.
 """
@@ -23,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
-from hotel_booking.notifications.internal import EmailSender
+from hotel_booking.notifications.internal import EmailSender, QueuedNotificationSender
 from hotel_booking.reservations import BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
 from hotel_booking.rooms import Room
@@ -90,7 +94,10 @@ def run_api():
     # from docker-compose.yml.
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '15432')}/hotel")
     rooms = PostgresRoomCatalog(engine).all()
-    email = EmailSender()
+    # P10: the request only puts the confirmation in a bounded queue; workers send it later.
+    email = QueuedNotificationSender(EmailSender(float(os.getenv("HOTEL_EMAIL_SECONDS", "0"))),
+                                     capacity=int(os.getenv("HOTEL_QUEUE_CAPACITY", "10")),
+                                     workers=int(os.getenv("HOTEL_WORKERS", "1")))
     stats = Stats()
     redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
     redis.ping()  # stop here if Redis is not running
@@ -107,8 +114,16 @@ def run_api():
             store.save_changes()
 
     # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
-    uvicorn.run(create_app(rooms, unit_of_work, stats, cache),
-                host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
+    try:
+        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, email.counts),
+                    host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
+    finally:
+        # Shutdown hook (P10): uvicorn has stopped taking requests; send what is still queued.
+        waiting = email.counts().queued
+        print(f"Shutting down: draining {waiting} queued confirmation(s)...", flush=True)
+        counts = email.drain()
+        print(f"Drained: accepted {counts.accepted}, completed {counts.completed}, "
+              f"rejected {counts.rejected}, queued {counts.queued}", flush=True)
 
 
 if __name__ == "__main__":

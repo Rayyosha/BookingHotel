@@ -17,3 +17,18 @@ class Confirmation:
 
 class NotificationSender(Protocol):
     def send_confirmation(self, confirmation: Confirmation) -> None: ...
+
+class ConfirmationRejected(Exception):
+    """The bounded queue is full (P10): this confirmation will not be sent. The booking stays (R6)."""
+
+
+@dataclass(frozen=True)
+class NotificationCounts:
+    """What happened to the confirmations since the app started (P10, shown by GET /stats).
+
+    accepted + rejected = every confirmation asked for; queued <= capacity;
+    accepted - completed - queued = the ones a worker is sending right now (0 .. workers)."""
+    accepted: int
+    rejected: int
+    completed: int
+    queued: int

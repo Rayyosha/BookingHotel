@@ -19,12 +19,15 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.notifications import NotificationCounts
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationStore
 from hotel_booking.rooms import Room
 
 # One request's work: "with unit_of_work() as service:" gives the endpoint a BookingService,
 # and whatever changed is saved when the with-block ends.
 UnitOfWork = Callable[[], AbstractContextManager[BookingService]]
+# P10: the four counters of the confirmation queue, read at the moment GET /stats asks.
+NotificationCountsSource = Callable[[], NotificationCounts]
 
 FIELDS = ("guestName", "guestEmail", "room", "checkIn", "checkOut")
 BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut."
@@ -102,7 +105,8 @@ def to_http(result: BookingResult) -> JSONResponse:
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")
 
 
-def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache) -> FastAPI:
+def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache,
+               notification_counts: NotificationCountsSource | None = None) -> FastAPI:
     # docs/openapi.yaml is the contract, so FastAPI must not publish one of its own.
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 
@@ -116,7 +120,12 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
 
     @app.get("/stats")
     def read_stats() -> JSONResponse:
-        return JSONResponse(stats.as_dict())
+        answer: dict[str, int] = stats.as_dict()
+        if notification_counts is not None:  # P10: next to the cache counters
+            counts = notification_counts()
+            answer.update(notificationsAccepted=counts.accepted, notificationsRejected=counts.rejected,
+                          notificationsCompleted=counts.completed, notificationsQueued=counts.queued)
+        return JSONResponse(answer)
 
     @app.get("/rooms/availability")
     def find_free_rooms(checkIn: str = "", checkOut: str = "", limit: str = "20", after: str = "") -> JSONResponse:
