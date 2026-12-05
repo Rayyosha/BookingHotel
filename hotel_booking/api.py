@@ -91,6 +91,10 @@ class CountingReservationStore:
         self._stats.add("databaseQueries")
         return self._store.count()
 
+    def blocking(self, room: Room, stay: DateRange) -> list[Reservation]:
+        self._stats.add("databaseQueries")
+        return self._store.blocking(room, stay)
+
 
 WROTE_AT_COOKIE = "hotel-wrote-at"   # P12: when this client last wrote, in ms
 READ_FROM_HEADER = "Hotel-Read-From"  # P12: primary | replica (absent when Redis answered)

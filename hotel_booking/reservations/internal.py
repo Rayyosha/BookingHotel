@@ -44,6 +44,10 @@ class InMemoryReservationStore:
     def count(self) -> int:
         return len(self._reservations)
 
+    def blocking(self, room: Room, stay: DateRange) -> list[Reservation]:
+        with self._lock:
+            return [r for r in self._reservations if r.blocks(room, stay)]
+
 
 class ReservationsTables(DeclarativeBase):
     """The tables the Reservations module owns."""
@@ -111,6 +115,15 @@ class PostgresReservationStore:
 
     def count(self) -> int:
         return self._session.scalar(select(func.count()).select_from(ReservationRow))
+
+    def blocking(self, room: Room, stay: DateRange) -> list[Reservation]:
+        # Half-open nights [check_in, check_out): they share a night when each starts before the
+        # other ends. The GiST index behind reservations_no_overlap answers this without a full scan.
+        nights = func.daterange(ReservationRow.check_in, ReservationRow.check_out, "[)")
+        query = select(ReservationRow).where(
+            ReservationRow.room == room.number, ReservationRow.status == "Confirmed",
+            nights.op("&&")(func.daterange(stay.check_in, stay.check_out, "[)")))
+        return [self._to_domain(row) for row in self._session.scalars(query)]
 
     def save_changes(self) -> None:
         """End of the request: copy each loaded reservation's status to its row and commit."""

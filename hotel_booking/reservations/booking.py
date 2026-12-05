@@ -23,6 +23,11 @@ class ReservationStore(Protocol):
     def all(self) -> list[Reservation]: ...
     def count(self) -> int: ...
 
+    def blocking(self, room: Room, stay: DateRange) -> list[Reservation]:
+        """The Confirmed reservations of this room that share a night with stay. One question, and
+        the database answers it with an index instead of sending every reservation it has."""
+        ...
+
 
 @dataclass(frozen=True)
 class ClaimedKey:
@@ -89,7 +94,7 @@ class BookingService:
         # A convenience: most clashes are refused here, without trying to save. The promise is
         # kept by the store (P09): it refuses an overlapping save even when two requests both
         # passed this check at the same moment.
-        if any(r.blocks(room, stay) for r in self._store.all()):
+        if self._store.blocking(room, stay):
             return BookingResult(False, reason="Unavailable")
 
         time.sleep(self._slow_step_seconds)  # 0 normally; the race demo makes this step slow
@@ -153,7 +158,5 @@ class BookingService:
         return reservation if reservation is not None and reservation.opens_with(access_token) else None
 
     def find_free_rooms(self, stay: DateRange) -> list[Room]:
-        return [
-            room for room in self._rooms
-            if not any(r.blocks(room, stay) for r in self._store.all())
-        ]
+        # One question per room, as in the capacity estimate (P07): GET /stats still counts them.
+        return [room for room in self._rooms if not self._store.blocking(room, stay)]
