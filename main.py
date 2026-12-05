@@ -58,6 +58,11 @@ def nov(check_in_day, check_out_day):
     return DateRange(date(2026, 11, check_in_day), date(2026, 11, check_out_day))
 
 
+def replica_down(error: Exception) -> bool:
+    """The replica is stopped or unreachable: read from the primary instead (P12 fallback)."""
+    return isinstance(error, OperationalError) or (isinstance(error, DBAPIError) and error.connection_invalidated)
+
+
 def run_demo():
     email = EmailSender()
     service = BookingService(catalog.all(), InMemoryReservationStore(), email, today=lambda: EXAMPLE_TODAY)
@@ -141,10 +146,6 @@ def run_api():
         # A read on the replica: nothing to save, the session only reads.
         with Session(replica_engine) as session:
             yield BookingService(rooms, CountingReservationStore(PostgresReservationStore(session, rooms), stats), email)
-
-    def replica_down(error: Exception) -> bool:
-        # The replica is stopped or unreachable: read from the primary instead (P12 fallback).
-        return isinstance(error, OperationalError) or (isinstance(error, DBAPIError) and error.connection_invalidated)
 
     reads = route_reads(unit_of_work, replica_unit_of_work, replica_down)
 
