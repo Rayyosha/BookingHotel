@@ -23,6 +23,7 @@ from datetime import date
 import uvicorn
 from redis import Redis
 from sqlalchemy import create_engine
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
@@ -129,7 +130,11 @@ def run_api():
         with Session(replica_engine) as session:
             yield BookingService(rooms, CountingReservationStore(PostgresReservationStore(session, rooms), stats), email)
 
-    reads = route_reads(unit_of_work, replica_unit_of_work)
+    def replica_down(error: Exception) -> bool:
+        # The replica is stopped or unreachable: read from the primary instead (P12 fallback).
+        return isinstance(error, OperationalError) or (isinstance(error, DBAPIError) and error.connection_invalidated)
+
+    reads = route_reads(unit_of_work, replica_unit_of_work, replica_down)
 
     # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
     try:

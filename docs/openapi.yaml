@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.3.0
+  version: 1.4.0
   description: Search free rooms, book a room and cancel a reservation.
 servers:
   - url: http://localhost:5080
@@ -32,6 +32,8 @@ paths:
       responses:
         "200":
           description: The free rooms, in text order of the room number (R10 comes before R7).
+          headers:
+            Hotel-Read-From: { $ref: "#/components/headers/HotelReadFrom" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Availability" }
@@ -80,6 +82,8 @@ paths:
       responses:
         "201":
           description: Booked. The id names the new reservation.
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetHotelWroteAt" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Reservation" }
@@ -94,6 +98,36 @@ paths:
           $ref: "#/components/responses/Problem"
           description: IdempotencyKeyReused when the Idempotency-Key was already used for a booking with a different body.
   /reservations/{id}:
+    get:
+      operationId: viewReservation
+      summary: One reservation by its id (R5)
+      description: >-
+        Read from the read replica, which may be a moment behind the primary, unless this client wrote
+        in the last 5 seconds (hotel-wrote-at cookie): then from the primary, so a guest always sees her own
+        booking. If the replica cannot answer, the primary answers.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          example: R101
+        - name: hotel-wrote-at
+          in: cookie
+          required: false
+          description: Set by the app after every write (Max-Age=5). Clients only send it back.
+          schema: { type: string, example: "1796468237458" }
+      responses:
+        "200":
+          description: The reservation, Confirmed or Cancelled.
+          headers:
+            Hotel-Read-From: { $ref: "#/components/headers/HotelReadFrom" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ReservationDetails" }
+              example: { id: R101, guestName: Maya, guestEmail: maya@example.com, room: R7, checkIn: "2026-11-12", checkOut: "2026-11-14", status: Confirmed }
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: NotFound, such as "There is no reservation R101.".
     delete:
       operationId: cancel
       summary: Cancel a confirmed reservation
@@ -106,11 +140,31 @@ paths:
       responses:
         "204":
           description: Cancelled. The nights are free again.
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetHotelWroteAt" }
         "404":
           $ref: "#/components/responses/Problem"
           description: NotFound when there is no confirmed reservation with this id.
 components:
+  headers:
+    HotelReadFrom:
+      description: Which database answered, primary or replica (P12). Absent when the search was answered from the cache.
+      schema: { type: string, enum: [primary, replica] }
+    SetHotelWroteAt:
+      description: "After a write: hotel-wrote-at=<ms>; Max-Age=5; Path=/; SameSite=lax; HttpOnly. For 5 s this client's reads go to the primary."
+      schema: { type: string }
   schemas:
+    ReservationDetails:
+      type: object
+      required: [id, guestName, guestEmail, room, checkIn, checkOut, status]
+      properties:
+        id: { type: string, example: R101 }
+        guestName: { type: string }
+        guestEmail: { type: string }
+        room: { type: string }
+        checkIn: { type: string, format: date }
+        checkOut: { type: string, format: date }
+        status: { type: string, enum: [Confirmed, Cancelled] }
     Room:
       type: object
       required: [number, type]

@@ -1,4 +1,5 @@
 """P12: reads from a replica that is behind, and read-your-writes."""
+import time
 import unittest
 from contextlib import contextmanager
 
@@ -17,10 +18,17 @@ R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
 
 
+class ReplicaDown(Exception):
+    """Stands for the error a stopped replica gives (OperationalError in main.py)."""
+
+
 class Hotel:
-    """A primary and a replica that copies it only when told to (catch_up): a replica that is behind."""
+    """A primary and a replica that copies it only when told to (catch_up): a replica that is behind.
+    The test can move the clock forward (later_ms), and the replica can be stopped (replica_stopped)."""
 
     def __init__(self) -> None:
+        self.later_ms = 0.0  # added to the real time the router sees
+        self.replica_stopped = False
         self.primary = InMemoryReservationStore()
         self.replica = InMemoryReservationStore()
         self.stats = Stats()
@@ -34,9 +42,13 @@ class Hotel:
 
         @contextmanager
         def replica_unit_of_work():
+            if self.replica_stopped:
+                raise ReplicaDown("connection refused")
             yield BookingService([R7, R8], CountingReservationStore(self.replica, self.stats), email)
 
-        self.reads = route_reads(primary_unit_of_work, replica_unit_of_work)
+        self.reads = route_reads(primary_unit_of_work, replica_unit_of_work,
+                                 replica_down=lambda error: isinstance(error, ReplicaDown),
+                                 now_ms=lambda: time.time() * 1000 + self.later_ms)
         self.client = TestClient(create_app([R7, R8], primary_unit_of_work, self.stats,
                                             AvailabilityCache(InMemoryKeyValueStore()), reads=self.reads))
 
@@ -54,6 +66,36 @@ class ReplicaTests(unittest.TestCase):
         page = hotel.client.get("/reservations/R101")
         self.assertEqual(200, page.status_code)
         self.assertEqual("Maya", page.json()["guestName"])
+        self.assertEqual("primary", page.headers["Hotel-Read-From"])
+
+    def test_reads_go_to_the_replica_without_a_recent_write(self):
+        hotel = Hotel()
+        hotel.client.post("/reservations", json=MAYA)
+        hotel.catch_up()
+        # Another guest, no cookie: the replica.
+        page = TestClient(hotel.client.app).get("/reservations/R101")
+        self.assertEqual(("replica", "Maya"), (page.headers["Hotel-Read-From"], page.json()["guestName"]))
+        # Maya herself, once the 5 s window has passed: the replica too.
+        hotel.later_ms = 5000
+        self.assertEqual("replica", hotel.client.get("/reservations/R101").headers["Hotel-Read-From"])
+        missing = TestClient(hotel.client.app).get("/reservations/R999")
+        self.assertEqual((404, "There is no reservation R999."), (missing.status_code, missing.json()["detail"]))
+
+    def test_a_write_sets_the_hotel_wrote_at_cookie(self):
+        hotel = Hotel()
+        booked = hotel.client.post("/reservations", json=MAYA)
+        cookie = booked.headers["set-cookie"].lower()
+        for part in ("hotel-wrote-at=", "max-age=5", "path=/", "samesite=lax", "httponly"):
+            self.assertIn(part, cookie)
+        self.assertIn("hotel-wrote-at=", hotel.client.delete("/reservations/R101").headers["set-cookie"])
+        self.assertNotIn("set-cookie", TestClient(hotel.client.app).post("/reservations", json={**MAYA, "checkOut": "2026-11-12"}).headers)
+
+    def test_reads_fall_back_to_the_primary_when_the_replica_is_down(self):
+        hotel = Hotel()
+        hotel.client.post("/reservations", json=MAYA)
+        hotel.replica_stopped = True
+        page = TestClient(hotel.client.app).get("/reservations/R101")  # no cookie: would go to the replica
+        self.assertEqual(200, page.status_code)
         self.assertEqual("primary", page.headers["Hotel-Read-From"])
 
 

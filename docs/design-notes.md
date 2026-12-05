@@ -169,3 +169,10 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
 - Live: replica `pg_wal_replay_pause()` -> POST Maya 201 R101 -> GET /reservations/R101 -> 404 NotFound,
   Hotel-Read-From: replica. After `pg_wal_replay_resume()`: 200.
 - Failing test: test_a_guest_sees_her_own_booking_while_the_replica_is_behind (200 != 404).
+
+## Read-your-writes
+- Every write (201, 204) sets `hotel-wrote-at=<ms>; Max-Age=5; Path=/; SameSite=lax; HttpOnly`.
+- `ReadYourWrites` (hotel_booking/api_reads.py): cookie younger than 5 s -> primary; otherwise replica;
+  replica down (OperationalError) -> primary. The failing test is green; +3 tests -> 27 tests + 3 contracts = 30. openapi 1.4.0.
+- Live, replay paused: Nora books R102 -> with her cookie 200 primary; someone else 404 replica;
+  Nora after 5 s 404 replica (the window is shorter than this pause: see ADR-006).

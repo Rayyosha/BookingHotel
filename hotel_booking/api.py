@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
+import time
 from contextlib import AbstractContextManager
 from datetime import date
 from pathlib import Path
@@ -20,7 +21,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from hotel_booking.api_cache import AvailabilityCache
-from hotel_booking.api_reads import PrimaryOnly, Reads
+from hotel_booking.api_reads import WINDOW_MS, PrimaryOnly, Reads
 from hotel_booking.notifications import NotificationCounts
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationStore
 from hotel_booking.rooms import Room
@@ -89,6 +90,13 @@ def problem(status: int, title: str, detail: str, headers: dict[str, str] | None
     """Problem details (RFC 9457): every error has the same three keys."""
     return JSONResponse({"title": title, "status": status, "detail": detail}, status,
                         headers=headers, media_type="application/problem+json")
+
+
+def remember_the_write(response: Response) -> Response:
+    """P12: after a write, this client reads from the primary for the next 5 s (read-your-writes)."""
+    response.set_cookie(WROTE_AT_COOKIE, str(int(time.time() * 1000)), max_age=WINDOW_MS // 1000,
+                        path="/", samesite="lax", httponly=True)
+    return response
 
 
 def reservation_json(reservation: Reservation) -> dict[str, str]:
@@ -205,6 +213,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
                 result = service.reserve(guest, room, stay)
         if result.accepted:
             cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
+            return remember_the_write(to_http(result))
         return to_http(result)
 
     @app.get("/reservations/{reservation_id}")
@@ -224,6 +233,6 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         if not cancelled:
             return problem(404, "NotFound", f"There is no confirmed reservation {reservation_id}.")
         cache.invalidate()  # after the unit of work: the cancel is saved in PostgreSQL
-        return Response(status_code=204)
+        return remember_the_write(Response(status_code=204))
 
     return app
