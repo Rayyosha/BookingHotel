@@ -1,4 +1,5 @@
-# The hotel booking app's database and cache. Start: docker compose up -d   Stop: docker compose down
+# The hotel booking app's database, its read replica and the cache.
+# Start: docker compose up -d   Stop: docker compose down   Start over: docker compose down -v
 services:
   db:
     image: postgres:18
@@ -6,11 +7,40 @@ services:
       POSTGRES_DB: hotel
       POSTGRES_USER: hotel
       POSTGRES_PASSWORD: hotel       # for your laptop only
+    # P12: read our own pg_hba.conf (it lets the replica in) and keep at most 1 GB of WAL for a
+    # replica that has stopped, so a dead replica cannot fill the primary's disk.
+    command: postgres -c hba_file=/etc/postgresql/pg_hba.conf -c max_slot_wal_keep_size=1GB
     ports:
       - "15432:5432"
     volumes:
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./db/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
       - hotel-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U hotel -d hotel"]
+      interval: 2s
+      retries: 30
+
+  replica:
+    # P12: the same image. First start: copy the primary with pg_basebackup (-R writes the settings
+    # that make it a standby, -S uses the slot from init.sql); every start: stream the WAL, read-only.
+    image: postgres:18
+    user: postgres
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: hotel
+    command: >
+      bash -c 'if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+                 pg_basebackup -h db -U hotel -D "$$PGDATA" -R -X stream -S replica --checkpoint=fast;
+               fi;
+               chmod 700 "$$PGDATA";
+               exec postgres'
+    ports:
+      - "15433:5432"                 # HOTEL_REPLICA_PORT; 5433 is taken on my Mac, like 5432
+    volumes:
+      - replica-data:/var/lib/postgresql
 
   cache:
     image: redis:8
@@ -19,3 +49,4 @@ services:
 
 volumes:
   hotel-data:
+  replica-data:

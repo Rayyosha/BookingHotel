@@ -51,3 +51,7 @@ CREATE TABLE idempotency_keys (
     reservation_id text,
     created_at     timestamptz NOT NULL DEFAULT now()
 );
+
+-- P12: the replica's slot. The primary keeps the WAL the replica has not yet received
+-- (at most max_slot_wal_keep_size, 1 GB), so a replica that was stopped can catch up.
+SELECT pg_create_physical_replication_slot('replica');

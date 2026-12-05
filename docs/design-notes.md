@@ -153,3 +153,12 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
   two different keys for overlapping R8 stays at the same moment -> one 201, one 409 (constraint), loser's key released
 - Demo: the same nine lines; race: "Only one guest has R7."
 - ADR-005
+
+# P12 design notes
+
+## Replica
+- docker-compose.yml: `replica` (postgres:18, pg_basebackup -R -X stream -S replica on first start), port 15433
+  (5433 is taken on my Mac, like 5432 in P07; HOTEL_REPLICA_PORT). db/pg_hba.conf lets `hotel` replicate;
+  max_slot_wal_keep_size=1GB; init.sql creates the slot `replica`.
+- Checks: pg_stat_replication -> walreceiver | streaming | async; replica pg_is_in_recovery() -> t;
+  INSERT on the replica -> cannot execute INSERT in a read-only transaction; logs: started streaming WAL from primary.
