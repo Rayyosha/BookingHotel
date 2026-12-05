@@ -144,3 +144,12 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
 - test_a_retry_after_a_lost_answer_gets_the_same_booking: Maya's answer is lost, she retries with the same key -> 409 Unavailable (her own booking blocks her). Expected 201 R101.
 - Reused key: the same Idempotency-Key with a different body -> 422 IdempotencyKeyReused (request_hash = sha256 of guestName|guestEmail|room|checkIn|checkOut).
 - Retry helper (hotel_booking/api_retry.py): with_backoff, ceiling 100 -> 200 -> ... -> 3200 ms, each wait random(0, ceiling), stops when the next wait would pass the deadline. Tests inject wait, sleep and now.
+
+## After
+- Checks: 23 tests green (9 booking + 9 API + 3 queue + 2 retry), 3 import-linter contracts kept = 26
+- The failing retry test is green: the retry gets 201 R101
+- On PostgreSQL (HOTEL_SLOW_STEP=1): two copies of Maya's request with key k1 at the same moment -> both 201 R101, one row;
+  a later retry -> 201 R101; Omar with key k2 on a booked night -> 409, key k2 released;
+  two different keys for overlapping R8 stays at the same moment -> one 201, one 409 (constraint), loser's key released
+- Demo: the same nine lines; race: "Only one guest has R7."
+- ADR-005
