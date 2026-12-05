@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-from hotel_booking.reservations import BookingService, DateRange, Guest
+from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation, ReservationStatus
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
 
@@ -58,7 +58,7 @@ class BookingTests(unittest.TestCase):
     def test_check_out_must_be_after_check_in(self):
         service, store, _ = new_service()
         result = service.reserve(MAYA, R7, nov(14, 12))
-        self.assertEqual("Invalid dates", str(result))
+        self.assertEqual("InvalidDates", str(result))
         self.assertEqual(0, store.count())
 
     def test_cancelling_frees_the_nights(self):
@@ -84,6 +84,14 @@ class BookingTests(unittest.TestCase):
         result = service.reserve(MAYA, R7, nov(12, 14))
         self.assertEqual("Accepted R101", str(result))
         self.assertTrue(result.notification_failed)
+        self.assertEqual(1, store.count())
+
+    def test_the_store_refuses_an_overlapping_save_even_without_the_pre_check(self):
+        # P09: the promise is the store's, not the pre-check's.
+        store = InMemoryReservationStore()
+        store.add(Reservation("R101", MAYA, R7, nov(12, 14), ReservationStatus.CONFIRMED))
+        with self.assertRaises(OverlapRejected):
+            store.add(Reservation("R102", OMAR, R7, nov(13, 15), ReservationStatus.CONFIRMED))
         self.assertEqual(1, store.count())
 
 

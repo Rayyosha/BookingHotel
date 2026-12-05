@@ -5,14 +5,14 @@ PostgreSQL is the source of truth. Redis keeps copies of search answers for 30 s
 ## Measurements
 
 1,000 searches for 12–14 Nov, one after another, with tools/measure.py.
-Times from my laptop (fill in YOUR numbers).
+Times from my laptop; yours will differ.
 
 | Run | Searches | Database queries | Cache hits | Average | p95 |
 |---|---|---|---|---|---|
-| No cache | 1,000 | 2,000 | 0 | ___ ms | ___ ms |
-| Cache-aside, TTL 30 s | 1,000 | 2 | 999 | ___ ms | ___ ms |
+| No cache | 1,000 | 2,000 | 0 | 1.3 ms | 1.5 ms |
+| Cache-aside, TTL 30 s | 1,000 | 2 | 999 | 0.8 ms | 1.2 ms |
 
-S1 asks for p95 ≤ 1 second: (both runs meet it / not) here, with two rooms and one user.
+S1 asks for p95 ≤ 1 second: both runs meet it here, with two rooms and one user.
 The cache removes 1,998 of 2,000 database queries. With 40 rooms it would remove
 39,960 of 40,000.
 
@@ -38,19 +38,4 @@ R8 only (fresh). Omar still gets 409.
   away and the next search asks PostgreSQL again.
 - Searches now cost Redis, not PostgreSQL. What is left for PostgreSQL is
   POST /reservations: several questions per booking, and they must be exact.
-  That is the next bottleneck: P09.  
-
-## Measurements
-
-1,000 searches for 12–14 Nov, one after another, with tools/measur.py.
-Times from my laptop; yours will differ.
-
-| Run | Searches | Database queries | Cache hits | Average | p95 |
-|---|---|---|---|---|---|
-| No cache | 1,000 | 2,000 | 0 | 1.3 ms | 1.5 ms |
-| Cache-aside, TTL 30 s | 1,000 | 2 | 999 | 0.8 ms | 1.2 ms |
-
-S1 asks for p95 ≤ 1 second: both runs meet it here, with two rooms and one user.
-The cache removes 1,998 of 2,000 database queries. With 40 rooms it would remove
-39,960 of 40,000.
-
+  That is the next bottleneck: P09.

@@ -2,7 +2,7 @@
 """The HTTP API: three endpoints that turn HTTP requests into BookingService calls and back,
 and GET /stats with what the searches cost.
 
-It lives outside the four modules and uses only their public contracts. api_run.py decides
+It lives outside the four modules and uses only their public contracts. main.py decides
 which store the endpoints use, through unit_of_work.
 """
 from __future__ import annotations

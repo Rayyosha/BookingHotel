@@ -7,7 +7,7 @@ from hotel_booking.rooms.catalog import Room
 
 
 class InMemoryRoomCatalog:
-    """Keeps the hotel's rooms in a list. Only demo.py and the tests create it."""
+    """Keeps the hotel's rooms in a list. Only main.py (--demo, --race) and the tests create it."""
 
     def __init__(self, rooms: list[Room]) -> None:
         self._rooms = list(rooms)

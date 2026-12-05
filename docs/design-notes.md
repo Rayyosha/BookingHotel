@@ -13,7 +13,7 @@ Refactoring changes how the code is organised, but not what the app does for the
 
 Must stay the same:
 - The tests: all of them still pass after every move.
-- The demo output: the same lines as in P03.
+- The demo output: the same nine lines (python main.py --demo).
 - The race demo: still shows "Double booking!" (refactoring does not fix bugs).
 
 ## What our code breaks
@@ -50,16 +50,15 @@ I removed the line and all checks were green again.
 ## After
 - Tests: 8 passing, 3 import-linter contracts kept
 - Demo: same output as Before
-- Race: not added (demo.py has no --race)
-
-- Race: python demo.py --race still double-books (Double booking!)
+- Race: python main.py --race still double-books (Double booking!)
 
 # P07 design notes
 ## API decisions
 - Free rooms come in text order of the room number (R10 comes before R7), and "after" compares text too.
 - Clients compare the error "title"; "detail" is a sentence for people and may change.
 - The room type is catalog data from the rooms table, not a fixed list.
-- ## Docker
+
+## Docker
 Port 5432 was taken on my Mac, so docker-compose.yml publishes PostgreSQL on 15432.
 
 ## API tests
@@ -88,3 +87,26 @@ Booking never reads the cache: BookingService always asks PostgreSQL.
 - Checks: 14 tests green (8 booking + 6 API), 3 import-linter contracts kept
 - Measurements: no cache vs cache-aside (see docs/cache-experiment.md)
 - Stale result: seen without invalidation, fixed with the version number
+
+# P09 design notes
+
+## Reproduce
+- `HOTEL_SLOW_STEP=1 python main.py`, then `python tools/race_http.py`: before the constraint, two 201 and two Confirmed rows for R7 12-14 Nov.
+- Ids now come from the sequence `reservation_ids` (counting rows was a second race: both requests got R101).
+- The SQL of both requests in time order: docs/interleaving.md (anomaly: write skew).
+
+## Fixes tried
+1. In-process lock (InMemoryReservationStore): `python main.py --race` -> "Only one guest has R7."
+2. Second instance (`HOTEL_PORT=5081`): the lock of one process does not stop the other one -> double booking came back.
+3. `SELECT ... FOR UPDATE` on room_booking_guard: the loser waited ___ s (fill in your measurement).
+4. Optimistic version on room_booking_guard: nobody waits, the loser rolls back and does the whole booking again.
+5. Chosen: the exclusion constraint `reservations_no_overlap`. The database keeps the rule; SQLSTATE 23P01 on that
+   constraint -> OverlapRejected -> Unavailable -> 409. Other errors (23505 duplicate id) are not hidden. ADR-003.
+
+## After
+- Checks: 16 tests green (9 booking + 7 API), 3 import-linter contracts kept = 19
+- Demo: the same nine lines
+- Race: `python main.py --race` -> "Only one guest has R7."
+- race_http.py, one instance and two instances (HOTEL_SLOW_STEP=1): one 201, one 409, one Confirmed row
+- psql INSERT of an overlapping row: conflicting key value violates exclusion constraint "reservations_no_overlap"
+

@@ -1,6 +1,10 @@
--- The hotel booking app's tables. PostgreSQL runs this file once, when the database is first created.
+-- The hotel booking app's tables. PostgreSQL runs this file once, when the database is first created
+-- (after a change: docker compose down -v && docker compose up -d).
 -- Rooms owns the rooms table and Reservations owns the reservations table, so there is no foreign key
 -- between them: each module keeps its own data (L03).
+
+-- P09: lets an exclusion constraint compare text (room WITH =) next to a date range.
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 CREATE TABLE rooms (
     number text PRIMARY KEY,
@@ -15,7 +19,25 @@ CREATE TABLE reservations (
     check_in    date NOT NULL,
     check_out   date NOT NULL,
     status      text NOT NULL CHECK (status IN ('Confirmed', 'Cancelled')),
-    CHECK (check_out > check_in)
+    CHECK (check_out > check_in),
+    -- P09: the booking rule, kept by the database itself. Two Confirmed rows for the same room
+    -- may not share a night. [) = check-out day is free, so 12-14 and 14-16 do not clash.
+    CONSTRAINT reservations_no_overlap EXCLUDE USING gist (
+        room WITH =,
+        daterange(check_in, check_out, '[)') WITH &&
+    ) WHERE (status = 'Confirmed')
 );
 
 INSERT INTO rooms (number, type) VALUES ('R7', 'Standard'), ('R8', 'Deluxe');
+
+-- P09 Step 1: reservation ids come from here, not from counting the rows.
+-- nextval never returns the same number twice, even to two transactions running at the same moment.
+CREATE SEQUENCE reservation_ids START 101;
+
+-- P09 Steps 5-6 (SELECT ... FOR UPDATE and the optimistic version): one guard row per room.
+-- Reservations owns it. The chosen fix is the constraint above; this table stays for the experiments.
+CREATE TABLE room_booking_guard (
+    room    text PRIMARY KEY,
+    version integer NOT NULL DEFAULT 0
+);
+INSERT INTO room_booking_guard (room) VALUES ('R7'), ('R8');

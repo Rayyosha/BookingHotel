@@ -1,7 +1,9 @@
-"""Oltita API test: HTTP kirish, HTTP chiqish, bronlar xotiradagi ro'yxatda.
+"""API testlari (P07: 4, P08: 2, P09: 1): HTTP kirish, HTTP chiqish, bronlar xotiradagi ro'yxatda.
 
 Ishga tushirish (loyiha papkasidan):  python -m unittest -v
 """
+import threading
+import time
 import unittest
 from contextlib import contextmanager
 
@@ -10,7 +12,9 @@ from fastapi.testclient import TestClient
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache
 from hotel_booking.notifications.internal import EmailSender
-from hotel_booking.reservations import BookingService
+from datetime import date
+
+from hotel_booking.reservations import BookingService, DateRange
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
 
@@ -18,6 +22,7 @@ R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
 SEARCH = "/rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14"
 MAYA = {"guestName": "Maya", "guestEmail": "maya@example.com", "room": "R7", "checkIn": "2026-11-12", "checkOut": "2026-11-14"}
+MAYA_STAY = DateRange(date(2026, 11, 12), date(2026, 11, 14))
 OMAR = {"guestName": "Omar", "guestEmail": "omar@example.com", "room": "R7", "checkIn": "2026-11-13", "checkOut": "2026-11-15"}
 
 
@@ -42,10 +47,12 @@ class InMemoryKeyValueStore:
         self._values[key] = str(int(self._values.get(key, "0")) + 1)
 
 
-def new_client() -> TestClient:
+def new_client(slow_step: float = 0, store: InMemoryReservationStore | None = None) -> TestClient:
     """Xotiradagi store va kesh bilan web ilova; TestClient so'rovlarni tarmoqsiz yuboradi."""
     stats = Stats()
-    service = BookingService([R7, R8], CountingReservationStore(InMemoryReservationStore(), stats), EmailSender())
+    store = store if store is not None else InMemoryReservationStore()
+    service = BookingService([R7, R8], CountingReservationStore(store, stats), EmailSender(),
+                             slow_step_seconds=slow_step)
 
     @contextmanager
     def unit_of_work():
@@ -98,6 +105,22 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(ONLY_R8, client.get(SEARCH).text)
         self.assertEqual(204, client.delete("/reservations/R101").status_code)
         self.assertEqual(BOTH_FREE, client.get(SEARCH).text)
+
+    def test_two_bookings_at_the_same_moment_give_the_room_one_reservation(self):
+        # P09: both requests pass the check during the slow step; the store lets only one save.
+        store = InMemoryReservationStore()
+        client = new_client(slow_step=0.3, store=store)
+        statuses: dict[str, int] = {}
+        maya = threading.Thread(target=lambda: statuses.update(Maya=client.post("/reservations", json=MAYA).status_code))
+        omar = threading.Thread(target=lambda: statuses.update(
+            Omar=client.post("/reservations", json={**MAYA, "guestName": "Omar", "guestEmail": "omar@example.com"}).status_code))
+        maya.start()
+        time.sleep(0.1)  # Omar clicks a moment after Maya, while Maya is still in the slow step
+        omar.start()
+        maya.join()
+        omar.join()
+        self.assertEqual([201, 409], [statuses["Maya"], statuses["Omar"]])
+        self.assertEqual(1, sum(1 for r in store.all() if r.blocks(R7, MAYA_STAY)))
 
 
 if __name__ == "__main__":

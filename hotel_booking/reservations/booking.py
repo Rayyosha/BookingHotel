@@ -21,6 +21,12 @@ class ReservationStore(Protocol):
     def count(self) -> int: ...
 
 
+class OverlapRejected(Exception):
+    """The store refused to save a Confirmed reservation that shares a night with another one
+    for the same room (P09). In PostgreSQL the exclusion constraint reservations_no_overlap says
+    so; the list in memory checks under a lock. BookingService turns it into Unavailable."""
+
+
 @dataclass
 class BookingResult:
     accepted: bool
@@ -46,8 +52,11 @@ class BookingService:
 
     def reserve(self, guest: Guest, room: Room, stay: DateRange) -> BookingResult:
         if not stay.is_valid():
-            return BookingResult(False, reason="Invalid dates")
+            return BookingResult(False, reason="InvalidDates")
 
+        # A convenience: most clashes are refused here, without trying to save. The promise is
+        # kept by the store (P09): it refuses an overlapping save even when two requests both
+        # passed this check at the same moment.
         if any(r.blocks(room, stay) for r in self._store.all()):
             return BookingResult(False, reason="Unavailable")
 
@@ -56,7 +65,10 @@ class BookingService:
         reservation = Reservation(
             self._store.next_id(), guest, room, stay, ReservationStatus.CONFIRMED
         )
-        self._store.add(reservation)
+        try:
+            self._store.add(reservation)
+        except OverlapRejected:
+            return BookingResult(False, reason="Unavailable")
 
         # R6: xabar yuborilmasa ham bron saqlanib qoladi.
         notification_failed = False

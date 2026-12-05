@@ -1,0 +1,120 @@
+"""Hotel booking: the one place that starts the app.
+
+  python main.py             the HTTP API on http://localhost:5080 (HOTEL_PORT changes the port)
+  python main.py --demo      the P06 demo, on a list in memory (no Docker needed)
+  python main.py --race      the race, on a list in memory: since P09 only one guest gets R7
+
+HOTEL_SLOW_STEP makes every booking wait that many seconds between checking and saving, which is
+what makes the race in tools/race_http.py happen on every run instead of now and then.
+"""
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from datetime import date
+
+import uvicorn
+from redis import Redis
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from hotel_booking.api import CountingReservationStore, Stats, create_app
+from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
+from hotel_booking.notifications.internal import EmailSender
+from hotel_booking.reservations import BookingService, DateRange, Guest
+from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
+from hotel_booking.rooms import Room
+from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
+
+maya = Guest("Maya", "maya@example.com")
+omar = Guest("Omar", "omar@example.com")
+nora = Guest("Nora", "nora@example.com")
+r7 = Room("R7", "Standard")
+r8 = Room("R8", "Deluxe")
+
+# The wiring: the only app code that names the internal classes of the modules.
+catalog = InMemoryRoomCatalog([r7, r8])
+
+
+def nov(check_in_day, check_out_day):
+    return DateRange(date(2026, 11, check_in_day), date(2026, 11, check_out_day))
+
+
+def run_demo():
+    email = EmailSender()
+    service = BookingService(catalog.all(), InMemoryReservationStore(), email)
+
+    def free_rooms():
+        return ", ".join(room.number for room in service.find_free_rooms(nov(12, 14)))
+
+    # The nine lines that every refactoring must keep (P04).
+    print(f"Free rooms 12-14 Nov: {free_rooms()}")
+    print(f"Maya books R7 12-14 Nov: {service.reserve(maya, r7, nov(12, 14))}")
+    print(f"Omar books R7 13-15 Nov: {service.reserve(omar, r7, nov(13, 15))}")
+    print(f"Nora books R7 14-16 Nov: {service.reserve(nora, r7, nov(14, 16))}")
+    print(f"Omar books R8 15-15 Nov: {service.reserve(omar, r8, nov(15, 15))}")
+    print(f"Free rooms 12-14 Nov: {free_rooms()}")
+    print(f"Maya cancels R101: {service.cancel('R101')}")
+    print(f"Free rooms 12-14 Nov: {free_rooms()}")
+    print(f"Confirmation emails sent: {len(email.sent)}")
+
+
+def run_race():
+    store = InMemoryReservationStore()
+    # Each request now spends half a second between checking and saving.
+    service = BookingService(catalog.all(), store, EmailSender(), slow_step_seconds=0.5)
+    stay = nov(12, 14)
+    results = {}
+
+    maya_request = threading.Thread(target=lambda: results.update(Maya=service.reserve(maya, r7, stay)))
+    omar_request = threading.Thread(target=lambda: results.update(Omar=service.reserve(omar, r7, stay)))
+    maya_request.start()
+    time.sleep(0.1)  # Omar clicks a moment after Maya
+    omar_request.start()
+    maya_request.join()
+    omar_request.join()
+
+    print(f"Maya: {results['Maya']}")
+    print(f"Omar: {results['Omar']}")
+    confirmed = sum(1 for r in store.all() if r.blocks(r7, stay))
+    print(f"Confirmed reservations for R7 on 12-14 Nov: {confirmed}")
+    print("Double booking! Both requests checked before either one saved."
+          if confirmed > 1 else "Only one guest has R7.")
+
+
+def run_api():
+    # The wiring for the web app: PostgreSQL (port 15432 on this laptop) and Redis (port 6379)
+    # from docker-compose.yml.
+    engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '15432')}/hotel")
+    rooms = PostgresRoomCatalog(engine).all()
+    email = EmailSender()
+    stats = Stats()
+    redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
+    redis.ping()  # stop here if Redis is not running
+    cache = AvailabilityCache(RedisKeyValueStore(redis))
+    # P09 Step 1: widens the gap between the check and the save, so the race happens on every run.
+    slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))
+
+    @contextmanager
+    def unit_of_work():
+        # One request: a fresh store over its own session, counted for GET /stats; save what changed at the end.
+        with Session(engine) as session:
+            store = PostgresReservationStore(session, rooms)
+            yield BookingService(rooms, CountingReservationStore(store, stats), email, slow_step_seconds=slow_step)
+            store.save_changes()
+
+    # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
+    uvicorn.run(create_app(rooms, unit_of_work, stats, cache),
+                host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
+
+
+if __name__ == "__main__":
+    if "--race" in sys.argv:
+        run_race()
+    elif "--demo" in sys.argv:
+        run_demo()
+    else:
+        run_api()
