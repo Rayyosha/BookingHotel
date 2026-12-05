@@ -1,5 +1,9 @@
 # API check: seven requests against PostgreSQL
 
+> Since the hardening (after P12): the November 2026 examples are now in the past, so start the app
+> with `HOTEL_TODAY=2026-11-01 python main.py`. The 201 answer carries an `accessToken`; steps 6 and 7
+> send it as `Authorization: Bearer <accessToken>` (without it DELETE answers 404).
+
 1. Search 12-14 Nov: 200, R7 and R8 free ✓
 2. Maya books R7 12-14 Nov: 201 R101 ✓
 3. Omar books R7 13-15 Nov: 409 Unavailable ✓

@@ -35,6 +35,16 @@ NotificationCountsSource = Callable[[], NotificationCounts]
 FIELDS = ("guestName", "guestEmail", "room", "checkIn", "checkOut")
 BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut."
 DATE_DETAIL = "checkIn and checkOut must be dates such as 2026-11-12."
+# Longest accepted text for each field: anything longer is refused before it reaches the database.
+MAX_LENGTHS = {"guestName": 100, "guestEmail": 254, "room": 20, "checkIn": 10, "checkOut": 10}
+MAX_KEY_LENGTH = 255
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+DATE_DETAILS = {
+    "InvalidDates": "checkOut must be after checkIn.",
+    "PastDates": "checkIn must be today or later.",
+    "StayTooLong": "A stay is at most 30 nights.",
+}
+CONTRACT = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"  # wherever the app is started from
 
 
 class Stats:
@@ -115,6 +125,26 @@ def parse_date(text: Any) -> date | None:
         return None
 
 
+def bearer_token(authorization: str | None) -> str | None:
+    """The token from "Authorization: Bearer <token>", or None."""
+    if authorization and authorization.startswith("Bearer "):
+        return authorization[len("Bearer "):].strip() or None
+    return None
+
+
+def body_problem(body: Any) -> str | None:
+    """Why a booking body is refused (400 InvalidRequest), or None if it is fine."""
+    if not isinstance(body, dict) or not all(isinstance(body.get(field), str) and body[field].strip()
+                                             for field in FIELDS):
+        return BODY_DETAIL
+    too_long = [field for field in FIELDS if len(body[field]) > MAX_LENGTHS[field]]
+    if too_long:
+        return f"{too_long[0]} must be at most {MAX_LENGTHS[too_long[0]]} characters."
+    if not EMAIL.fullmatch(body["guestEmail"]):
+        return "guestEmail must be an email address such as maya@example.com."
+    return None
+
+
 def request_hash(body: dict) -> str:
     """P11: what a booking request asked for, so a reused Idempotency-Key can be told apart from a retry."""
     return hashlib.sha256("|".join(body[field] for field in FIELDS).encode("utf-8")).hexdigest()
@@ -123,14 +153,16 @@ def request_hash(body: dict) -> str:
 def to_http(result: BookingResult) -> JSONResponse:
     """Turns a booking answer into an HTTP status code and a JSON body (L04)."""
     if result.accepted:
+        # accessToken: the only time the guest sees it. Keep it: it opens and cancels the reservation.
         return JSONResponse({"id": result.reservation_id, "status": "Confirmed",
-                             "notificationFailed": result.notification_failed}, 201)
+                             "notificationFailed": result.notification_failed,
+                             "accessToken": result.access_token}, 201)
     if result.reason == "IdempotencyKeyReused":
         return problem(422, "IdempotencyKeyReused",
                        "This Idempotency-Key was already used for a different booking. Use a new key.")
     if result.reason == "Unavailable":
         return problem(409, "Unavailable", "The room is booked for at least one night of this stay.")
-    return problem(400, "InvalidDates", "checkOut must be after checkIn.")
+    return problem(400, "InvalidDates", DATE_DETAILS.get(result.reason, DATE_DETAILS["InvalidDates"]))
 
 
 def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache,
@@ -147,7 +179,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
 
     @app.get("/openapi.yaml")
     def contract() -> Response:
-        return Response(Path("docs/openapi.yaml").read_text(encoding="utf-8"), media_type="application/yaml")
+        return Response(CONTRACT.read_text(encoding="utf-8"), media_type="application/yaml")
 
     @app.get("/stats")
     def read_stats() -> JSONResponse:
@@ -166,7 +198,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
             return problem(400, "InvalidDates", DATE_DETAIL)
         stay = DateRange(check_in, check_out)
         if not stay.is_valid():
-            return problem(400, "InvalidDates", "checkOut must be after checkIn.")
+            return problem(400, "InvalidDates", DATE_DETAILS.get(result.reason, DATE_DETAILS["InvalidDates"]))
         if not re.fullmatch(r"[0-9]{1,3}", limit) or not 1 <= int(limit) <= 100:
             return problem(400, "InvalidRequest", "limit must be a whole number from 1 to 100.")
 
@@ -196,8 +228,11 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
     @app.post("/reservations")
     def reserve(body: Any = Body(None),
                 idempotency_key: str | None = Header(None, alias="Idempotency-Key")) -> JSONResponse:
-        if not isinstance(body, dict) or not all(isinstance(body.get(field), str) and body[field] for field in FIELDS):
-            return problem(400, "InvalidRequest", BODY_DETAIL)
+        refused = body_problem(body)
+        if refused is not None:
+            return problem(400, "InvalidRequest", refused)
+        if idempotency_key is not None and not 1 <= len(idempotency_key) <= MAX_KEY_LENGTH:
+            return problem(400, "InvalidRequest", f"Idempotency-Key must be 1 to {MAX_KEY_LENGTH} characters.")
         check_in, check_out = parse_date(body["checkIn"]), parse_date(body["checkOut"])
         if check_in is None or check_out is None:
             return problem(400, "InvalidDates", DATE_DETAIL)
@@ -217,19 +252,22 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         return to_http(result)
 
     @app.get("/reservations/{reservation_id}")
-    def view(reservation_id: str, request: Request) -> JSONResponse:
-        """R5 (P12): the reservation page, read where `reads` sends it."""
+    def view(reservation_id: str, request: Request,
+             authorization: str | None = Header(None)) -> JSONResponse:
+        """R5 (P12): the reservation page, read where `reads` sends it. Only the guest's access
+        token opens it; without it the answer is the same 404 as for an id that does not exist."""
+        token = bearer_token(authorization)
         reservation, source = reads.read(request.cookies.get(WROTE_AT_COOKIE),
-                                         lambda service: service.find(reservation_id))
+                                         lambda service: service.find(reservation_id, token))
         headers = {READ_FROM_HEADER: source}
         if reservation is None:
             return problem(404, "NotFound", f"There is no reservation {reservation_id}.", headers)
         return JSONResponse(reservation_json(reservation), headers=headers)
 
     @app.delete("/reservations/{reservation_id}")
-    def cancel(reservation_id: str) -> Response:
+    def cancel(reservation_id: str, authorization: str | None = Header(None)) -> Response:
         with unit_of_work() as service:
-            cancelled = service.cancel(reservation_id)
+            cancelled = service.cancel(reservation_id, bearer_token(authorization))
         if not cancelled:
             return problem(404, "NotFound", f"There is no confirmed reservation {reservation_id}.")
         cache.invalidate()  # after the unit of work: the cancel is saved in PostgreSQL

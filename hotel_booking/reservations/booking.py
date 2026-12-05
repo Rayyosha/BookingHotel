@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Optional, Protocol
+from datetime import date
+from typing import Callable, Optional, Protocol
 
 from hotel_booking.notifications import Confirmation, NotificationSender
 from hotel_booking.reservations.domain import (
-    DateRange, Guest, Reservation, ReservationStatus,
+    DateRange, Guest, Reservation, ReservationStatus, hash_token, new_access_token,
 )
+
+MAX_NIGHTS = 30  # a longer stay is a long-term rental, not a hotel booking
 from hotel_booking.rooms import Room
 
 
@@ -26,6 +29,7 @@ class ClaimedKey:
     """An Idempotency-Key someone claimed earlier (P11): what they asked for and what they got."""
     request_hash: str
     reservation_id: Optional[str]
+    access_token: Optional[str] = None  # kept with the key for 24 h, so a retry can get it back
 
 
 class IdempotencyKeys(Protocol):
@@ -36,7 +40,7 @@ class IdempotencyKeys(Protocol):
         """None: the key is ours now. Otherwise the earlier claim, after its transaction has ended."""
         ...
 
-    def complete(self, key: str, reservation_id: str) -> None: ...
+    def complete(self, key: str, reservation_id: str, access_token: str) -> None: ...
     def release(self, key: str) -> None: ...
 
 
@@ -52,6 +56,7 @@ class BookingResult:
     reservation_id: Optional[str] = None
     reason: str = ""
     notification_failed: bool = False
+    access_token: Optional[str] = None  # only in the answer that created the reservation (or its retry)
 
     def __str__(self) -> str:
         if self.accepted:
@@ -64,8 +69,10 @@ class BookingService:
 
     def __init__(self, rooms: list[Room], store: ReservationStore,
                  sender: NotificationSender, slow_step_seconds: float = 0,
-                 keys: Optional[IdempotencyKeys] = None) -> None:
+                 keys: Optional[IdempotencyKeys] = None,
+                 today: Callable[[], date] = date.today) -> None:
         self._rooms = rooms
+        self._today = today
         self._store = store
         self._sender = sender
         self._keys = keys
@@ -74,6 +81,10 @@ class BookingService:
     def reserve(self, guest: Guest, room: Room, stay: DateRange) -> BookingResult:
         if not stay.is_valid():
             return BookingResult(False, reason="InvalidDates")
+        if stay.check_in < self._today():
+            return BookingResult(False, reason="PastDates")
+        if (stay.check_out - stay.check_in).days > MAX_NIGHTS:
+            return BookingResult(False, reason="StayTooLong")
 
         # A convenience: most clashes are refused here, without trying to save. The promise is
         # kept by the store (P09): it refuses an overlapping save even when two requests both
@@ -83,8 +94,9 @@ class BookingService:
 
         time.sleep(self._slow_step_seconds)  # 0 normally; the race demo makes this step slow
 
+        token = new_access_token()
         reservation = Reservation(
-            self._store.next_id(), guest, room, stay, ReservationStatus.CONFIRMED
+            self._store.next_id(), guest, room, stay, ReservationStatus.CONFIRMED, hash_token(token)
         )
         try:
             self._store.add(reservation)
@@ -101,7 +113,7 @@ class BookingService:
         except Exception:
             notification_failed = True
 
-        return BookingResult(True, reservation.id, notification_failed=notification_failed)
+        return BookingResult(True, reservation.id, notification_failed=notification_failed, access_token=token)
 
     def reserve_once(self, key: str, request_hash: str, guest: Guest, room: Room, stay: DateRange) -> BookingResult:
         """P11: reserve, but at most once per Idempotency-Key. A retry of a booking that was
@@ -116,24 +128,29 @@ class BookingService:
             if earlier.request_hash != request_hash:
                 # The same key for a different booking: a client bug, never a retry.
                 return BookingResult(False, reason="IdempotencyKeyReused")
-            return BookingResult(True, earlier.reservation_id)  # the first answer, again
+            return BookingResult(True, earlier.reservation_id, access_token=earlier.access_token)  # the first answer, again
         result = self.reserve(guest, room, stay)
         if result.accepted:
-            self._keys.complete(key, result.reservation_id)
+            self._keys.complete(key, result.reservation_id, result.access_token)
         else:
             self._keys.release(key)  # refused: the next attempt with this key may try again
         return result
 
-    def cancel(self, reservation_id: str) -> bool:
+    def cancel(self, reservation_id: str, access_token: Optional[str]) -> bool:
+        """Only the guest who holds the reservation's token can cancel it. A wrong token looks
+        exactly like a missing reservation, so ids cannot be probed."""
         reservation = self._store.get(reservation_id)
-        if reservation is None or reservation.status == ReservationStatus.CANCELLED:
+        if (reservation is None or not reservation.opens_with(access_token)
+                or reservation.status == ReservationStatus.CANCELLED):
             return False
         reservation.status = ReservationStatus.CANCELLED
         return True
 
-    def find(self, reservation_id: str) -> Optional[Reservation]:
-        """R5: a reservation by its id, Confirmed or Cancelled; None if there is none."""
-        return self._store.get(reservation_id)
+    def find(self, reservation_id: str, access_token: Optional[str]) -> Optional[Reservation]:
+        """R5: a reservation by its id, Confirmed or Cancelled, for the holder of its token;
+        None if there is none or the token does not open it."""
+        reservation = self._store.get(reservation_id)
+        return reservation if reservation is not None and reservation.opens_with(access_token) else None
 
     def find_free_rooms(self, stay: DateRange) -> list[Room]:
         return [

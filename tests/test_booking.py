@@ -11,6 +11,9 @@ R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
 
 
+TODAY = date(2026, 11, 1)  # the course's examples are in November 2026
+
+
 def nov(check_in_day: int, check_out_day: int) -> DateRange:
     return DateRange(date(2026, 11, check_in_day), date(2026, 11, check_out_day))
 
@@ -31,7 +34,7 @@ class FailingSender:
 def new_service(failing_sender: bool = False):
     store = InMemoryReservationStore()
     sender = FailingSender() if failing_sender else FakeSender()
-    service = BookingService([R7, R8], store, sender)
+    service = BookingService([R7, R8], store, sender, today=lambda: TODAY)
     return service, store, sender
 
 
@@ -63,8 +66,8 @@ class BookingTests(unittest.TestCase):
 
     def test_cancelling_frees_the_nights(self):
         service, _, _ = new_service()
-        service.reserve(MAYA, R7, nov(12, 14))
-        self.assertTrue(service.cancel("R101"))
+        maya = service.reserve(MAYA, R7, nov(12, 14))
+        self.assertTrue(service.cancel("R101", maya.access_token))
         result = service.reserve(OMAR, R7, nov(12, 14))
         self.assertEqual("Accepted R102", str(result))
 

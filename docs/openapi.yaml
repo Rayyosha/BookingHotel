@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.4.0
+  version: 1.5.0
   description: Search free rooms, book a room and cancel a reservation.
 servers:
   - url: http://localhost:5080
@@ -87,10 +87,10 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Reservation" }
-              example: { id: R101, status: Confirmed, notificationFailed: false }
+              example: { id: R101, status: Confirmed, notificationFailed: false, accessToken: zZ_yifBbtWvsAxXhvUCVdDtL4BvtVcjJ }
         "400":
           $ref: "#/components/responses/Problem"
-          description: InvalidRequest when the body is not JSON (or not sent as application/json) or a field is missing, empty or not text; InvalidDates when a date is not a date such as 2026-11-12 or checkOut is not after checkIn; UnknownRoom when the hotel has no such room.
+          description: InvalidRequest when the body is not JSON (or not sent as application/json), a field is missing, blank, not text or too long (guestName 100, guestEmail 254, room 20 characters), guestEmail is not an email address, or Idempotency-Key is longer than 255 characters; InvalidDates when a date is not a date such as 2026-11-12, checkOut is not after checkIn, checkIn is before today, or the stay is longer than 30 nights; UnknownRoom when the hotel has no such room.
         "409":
           $ref: "#/components/responses/Problem"
           description: Unavailable when the room is booked for at least one night of the stay.
@@ -100,6 +100,7 @@ paths:
   /reservations/{id}:
     get:
       operationId: viewReservation
+      security: [{ accessToken: [] }]
       summary: One reservation by its id (R5)
       description: >-
         Read from the read replica, which may be a moment behind the primary, unless this client wrote
@@ -127,10 +128,11 @@ paths:
               example: { id: R101, guestName: Maya, guestEmail: maya@example.com, room: R7, checkIn: "2026-11-12", checkOut: "2026-11-14", status: Confirmed }
         "404":
           $ref: "#/components/responses/Problem"
-          description: NotFound, such as "There is no reservation R101.".
+          description: NotFound, such as "There is no reservation R101.", also when the access token is missing or wrong (so ids cannot be probed).
     delete:
       operationId: cancel
       summary: Cancel a confirmed reservation
+      security: [{ accessToken: [] }]
       parameters:
         - name: id
           in: path
@@ -144,8 +146,13 @@ paths:
             Set-Cookie: { $ref: "#/components/headers/SetHotelWroteAt" }
         "404":
           $ref: "#/components/responses/Problem"
-          description: NotFound when there is no confirmed reservation with this id.
+          description: NotFound when there is no confirmed reservation with this id, or the access token is missing or wrong.
 components:
+  securitySchemes:
+    accessToken:
+      type: http
+      scheme: bearer
+      description: The accessToken from the 201 answer of POST /reservations.
   headers:
     HotelReadFrom:
       description: Which database answered, primary or replica (P12). Absent when the search was answered from the cache.
@@ -207,10 +214,15 @@ components:
         checkOut: { type: string, format: date, minLength: 1 }
     Reservation:
       type: object
-      required: [id, status, notificationFailed]
+      required: [id, status, notificationFailed, accessToken]
       properties:
         id: { type: string, example: R101 }
         status: { type: string, enum: [Confirmed] }
+        accessToken:
+          type: string
+          description: >-
+            The secret that opens (GET) and cancels (DELETE) this reservation, sent as "Authorization: Bearer <accessToken>".
+            Shown only here (and to a retry with the same Idempotency-Key); the app stores only its sha256.
         notificationFailed: { type: boolean, description: "true when the confirmation could not be queued (queue full); the reservation is saved anyway (R6)." }
     Problem:
       type: object

@@ -12,7 +12,7 @@ from hotel_booking.notifications.internal import EmailSender
 from hotel_booking.reservations import BookingService, Reservation
 from hotel_booking.reservations.internal import InMemoryIdempotencyKeys, InMemoryReservationStore
 from hotel_booking.rooms import Room
-from tests.test_api import MAYA, InMemoryKeyValueStore
+from tests.test_api import MAYA, TODAY, InMemoryKeyValueStore, auth
 
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
@@ -34,7 +34,7 @@ class Hotel:
         self.stats = Stats()
         email = EmailSender()
         primary_service = BookingService([R7, R8], CountingReservationStore(self.primary, self.stats), email,
-                                         keys=InMemoryIdempotencyKeys())
+                                         keys=InMemoryIdempotencyKeys(), today=lambda: TODAY)
 
         @contextmanager
         def primary_unit_of_work():
@@ -55,30 +55,31 @@ class Hotel:
     def catch_up(self) -> None:
         self.replica = InMemoryReservationStore()
         for r in self.primary.all():
-            self.replica.add(Reservation(r.id, r.guest, r.room, r.stay, r.status))
+            self.replica.add(Reservation(r.id, r.guest, r.room, r.stay, r.status, r.access_token_hash))
 
 
 class ReplicaTests(unittest.TestCase):
     def test_a_guest_sees_her_own_booking_while_the_replica_is_behind(self):
         hotel = Hotel()
-        self.assertEqual(201, hotel.client.post("/reservations", json=MAYA).status_code)
+        booked = hotel.client.post("/reservations", json=MAYA)
+        self.assertEqual(201, booked.status_code)
         # The replica has not replayed the booking yet.
-        page = hotel.client.get("/reservations/R101")
+        page = hotel.client.get("/reservations/R101", headers=auth(booked))
         self.assertEqual(200, page.status_code)
         self.assertEqual("Maya", page.json()["guestName"])
         self.assertEqual("primary", page.headers["Hotel-Read-From"])
 
     def test_reads_go_to_the_replica_without_a_recent_write(self):
         hotel = Hotel()
-        hotel.client.post("/reservations", json=MAYA)
+        maya = auth(hotel.client.post("/reservations", json=MAYA))
         hotel.catch_up()
-        # Another guest, no cookie: the replica.
-        page = TestClient(hotel.client.app).get("/reservations/R101")
+        # Maya on another device (her token, no cookie): the replica.
+        page = TestClient(hotel.client.app).get("/reservations/R101", headers=maya)
         self.assertEqual(("replica", "Maya"), (page.headers["Hotel-Read-From"], page.json()["guestName"]))
         # Maya herself, once the 5 s window has passed: the replica too.
         hotel.later_ms = 5000
-        self.assertEqual("replica", hotel.client.get("/reservations/R101").headers["Hotel-Read-From"])
-        missing = TestClient(hotel.client.app).get("/reservations/R999")
+        self.assertEqual("replica", hotel.client.get("/reservations/R101", headers=maya).headers["Hotel-Read-From"])
+        missing = TestClient(hotel.client.app).get("/reservations/R999", headers=maya)
         self.assertEqual((404, "There is no reservation R999."), (missing.status_code, missing.json()["detail"]))
 
     def test_a_write_sets_the_hotel_wrote_at_cookie(self):
@@ -87,14 +88,14 @@ class ReplicaTests(unittest.TestCase):
         cookie = booked.headers["set-cookie"].lower()
         for part in ("hotel-wrote-at=", "max-age=5", "path=/", "samesite=lax", "httponly"):
             self.assertIn(part, cookie)
-        self.assertIn("hotel-wrote-at=", hotel.client.delete("/reservations/R101").headers["set-cookie"])
+        self.assertIn("hotel-wrote-at=", hotel.client.delete("/reservations/R101", headers=auth(booked)).headers["set-cookie"])
         self.assertNotIn("set-cookie", TestClient(hotel.client.app).post("/reservations", json={**MAYA, "checkOut": "2026-11-12"}).headers)
 
     def test_reads_fall_back_to_the_primary_when_the_replica_is_down(self):
         hotel = Hotel()
-        hotel.client.post("/reservations", json=MAYA)
+        maya = auth(hotel.client.post("/reservations", json=MAYA))
         hotel.replica_stopped = True
-        page = TestClient(hotel.client.app).get("/reservations/R101")  # no cookie: would go to the replica
+        page = TestClient(hotel.client.app).get("/reservations/R101", headers=maya)  # no cookie: would go to the replica
         self.assertEqual(200, page.status_code)
         self.assertEqual("primary", page.headers["Hotel-Read-From"])
 

@@ -59,6 +59,7 @@ class ReservationRow(ReservationsTables):
     check_in: Mapped[date]
     check_out: Mapped[date]
     status: Mapped[str]
+    access_token_hash: Mapped[Optional[str]]
 
 
 class PostgresReservationStore:
@@ -73,7 +74,7 @@ class PostgresReservationStore:
     def _to_domain(self, row: ReservationRow) -> Reservation:
         status = ReservationStatus.CANCELLED if row.status == "Cancelled" else ReservationStatus.CONFIRMED
         reservation = Reservation(row.id, Guest(row.guest_name, row.guest_email), self._rooms[row.room],
-                                  DateRange(row.check_in, row.check_out), status)
+                                  DateRange(row.check_in, row.check_out), status, row.access_token_hash)
         self._loaded.append((row, reservation))
         return reservation
 
@@ -87,7 +88,8 @@ class PostgresReservationStore:
         row = ReservationRow(
             id=reservation.id, guest_name=reservation.guest.name, guest_email=reservation.guest.email,
             room=reservation.room.number, check_in=reservation.stay.check_in,
-            check_out=reservation.stay.check_out, status=reservation.status.value)
+            check_out=reservation.stay.check_out, status=reservation.status.value,
+            access_token_hash=reservation.access_token_hash)
         try:
             # INSERT now, inside a savepoint: PostgreSQL checks the exclusion constraint here, and a
             # refusal undoes only this INSERT, not the rest of the request (such as its P11 key).
@@ -133,9 +135,9 @@ class InMemoryIdempotencyKeys:
             self._keys[key] = ClaimedKey(request_hash, None)
             return None
 
-    def complete(self, key: str, reservation_id: str) -> None:
+    def complete(self, key: str, reservation_id: str, access_token: str) -> None:
         with self._changed:
-            self._keys[key] = ClaimedKey(self._keys[key].request_hash, reservation_id)
+            self._keys[key] = ClaimedKey(self._keys[key].request_hash, reservation_id, access_token)
             self._changed.notify_all()
 
     def release(self, key: str) -> None:
@@ -164,13 +166,13 @@ class PostgresIdempotencyKeys:
         except IntegrityError as error:
             if getattr(error.orig, "sqlstate", None) != "23505":
                 raise
-        row = self._session.execute(text("SELECT request_hash, reservation_id FROM idempotency_keys "
+        row = self._session.execute(text("SELECT request_hash, reservation_id, access_token FROM idempotency_keys "
                                          "WHERE key = :key"), {"key": key}).one()
-        return ClaimedKey(row.request_hash, row.reservation_id)
+        return ClaimedKey(row.request_hash, row.reservation_id, row.access_token)
 
-    def complete(self, key: str, reservation_id: str) -> None:
-        self._session.execute(text("UPDATE idempotency_keys SET reservation_id = :id WHERE key = :key"),
-                              {"id": reservation_id, "key": key})
+    def complete(self, key: str, reservation_id: str, access_token: str) -> None:
+        self._session.execute(text("UPDATE idempotency_keys SET reservation_id = :id, access_token = :token "
+                                   "WHERE key = :key"), {"id": reservation_id, "token": access_token, "key": key})
 
     def release(self, key: str) -> None:
         self._session.execute(text("DELETE FROM idempotency_keys WHERE key = :key"), {"key": key})

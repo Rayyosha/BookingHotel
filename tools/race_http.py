@@ -5,7 +5,8 @@ prints what each one got back and how many were accepted.
   python tools/race_http.py                             both requests to http://localhost:5080
   python tools/race_http.py http://localhost:5081       Omar's request to the second instance
 
-Start the app with HOTEL_SLOW_STEP=1 first. Without it the gap between the check and the save is
+Start the app with HOTEL_SLOW_STEP=1 HOTEL_TODAY=2026-11-01 first (the stay is in November 2026,
+and bookings must start today or later). Without it the gap between the check and the save is
 too small to land in reliably, and the race shows up only now and then.
 
 Maya's request goes first and Omar's 500 ms later, so the two reach the gap together and leave it

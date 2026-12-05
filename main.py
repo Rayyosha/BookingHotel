@@ -8,6 +8,9 @@ P10: confirmations go through a bounded queue. HOTEL_EMAIL_SECONDS makes every e
 HOTEL_QUEUE_CAPACITY bounds the queue (default 10), HOTEL_WORKERS sets the senders (default 1).
 Ctrl+C drains the queue before the app exits; kill -9 does not (see docs/queue-trace.md).
 
+HOTEL_TODAY=2026-11-01 lets the API accept the course's November 2026 examples (bookings must
+start today or later). Every booking answers with an accessToken: GET and DELETE need it.
+
 HOTEL_SLOW_STEP makes every booking wait that many seconds between checking and saving, which is
 what makes the race in tools/race_http.py happen on every run instead of now and then.
 """
@@ -47,25 +50,30 @@ r8 = Room("R8", "Deluxe")
 catalog = InMemoryRoomCatalog([r7, r8])
 
 
+# The course's examples are in November 2026; the demo and the race run on that day.
+EXAMPLE_TODAY = date(2026, 11, 1)
+
+
 def nov(check_in_day, check_out_day):
     return DateRange(date(2026, 11, check_in_day), date(2026, 11, check_out_day))
 
 
 def run_demo():
     email = EmailSender()
-    service = BookingService(catalog.all(), InMemoryReservationStore(), email)
+    service = BookingService(catalog.all(), InMemoryReservationStore(), email, today=lambda: EXAMPLE_TODAY)
 
     def free_rooms():
         return ", ".join(room.number for room in service.find_free_rooms(nov(12, 14)))
 
     # The nine lines that every refactoring must keep (P04).
     print(f"Free rooms 12-14 Nov: {free_rooms()}")
-    print(f"Maya books R7 12-14 Nov: {service.reserve(maya, r7, nov(12, 14))}")
+    maya_booking = service.reserve(maya, r7, nov(12, 14))
+    print(f"Maya books R7 12-14 Nov: {maya_booking}")
     print(f"Omar books R7 13-15 Nov: {service.reserve(omar, r7, nov(13, 15))}")
     print(f"Nora books R7 14-16 Nov: {service.reserve(nora, r7, nov(14, 16))}")
     print(f"Omar books R8 15-15 Nov: {service.reserve(omar, r8, nov(15, 15))}")
     print(f"Free rooms 12-14 Nov: {free_rooms()}")
-    print(f"Maya cancels R101: {service.cancel('R101')}")
+    print(f"Maya cancels R101: {service.cancel('R101', maya_booking.access_token)}")
     print(f"Free rooms 12-14 Nov: {free_rooms()}")
     print(f"Confirmation emails sent: {len(email.sent)}")
 
@@ -73,7 +81,8 @@ def run_demo():
 def run_race():
     store = InMemoryReservationStore()
     # Each request now spends half a second between checking and saving.
-    service = BookingService(catalog.all(), store, EmailSender(), slow_step_seconds=0.5)
+    service = BookingService(catalog.all(), store, EmailSender(), slow_step_seconds=0.5,
+                             today=lambda: EXAMPLE_TODAY)
     stay = nov(12, 14)
     results = {}
 
@@ -113,6 +122,9 @@ def run_api():
     cache = AvailabilityCache(RedisKeyValueStore(redis))
     # P09 Step 1: widens the gap between the check and the save, so the race happens on every run.
     slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))
+    # Bookings must start today or later. HOTEL_TODAY=2026-11-01 replays the course's November examples.
+    fixed_today = os.getenv("HOTEL_TODAY")
+    today = (lambda: date.fromisoformat(fixed_today)) if fixed_today else date.today
 
     @contextmanager
     def unit_of_work():
@@ -121,7 +133,7 @@ def run_api():
             store = PostgresReservationStore(session, rooms)
             # P11: the key store shares the session, so the key and the booking commit together.
             yield BookingService(rooms, CountingReservationStore(store, stats), email,
-                                 slow_step_seconds=slow_step, keys=PostgresIdempotencyKeys(session))
+                                 slow_step_seconds=slow_step, keys=PostgresIdempotencyKeys(session), today=today)
             store.save_changes()
 
     @contextmanager

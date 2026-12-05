@@ -19,6 +19,9 @@ CREATE TABLE reservations (
     check_in    date NOT NULL,
     check_out   date NOT NULL,
     status      text NOT NULL CHECK (status IN ('Confirmed', 'Cancelled')),
+    -- sha256 of the guest's access token (the token itself is never stored here). NULL: a row made
+    -- before tokens existed, which nobody can open.
+    access_token_hash text,
     CHECK (check_out > check_in),
     -- P09: the booking rule, kept by the database itself. Two Confirmed rows for the same room
     -- may not share a night. [) = check-out day is free, so 12-14 and 14-16 do not clash.
@@ -49,6 +52,7 @@ CREATE TABLE idempotency_keys (
     key            text PRIMARY KEY,
     request_hash   text NOT NULL,
     reservation_id text,
+    access_token   text,          -- returned again to a retry with the same key; deleted with the key
     created_at     timestamptz NOT NULL DEFAULT now()
 );
 
