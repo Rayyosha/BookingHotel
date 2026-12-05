@@ -7,6 +7,7 @@ which store the endpoints use, through unit_of_work.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 from contextlib import AbstractContextManager
@@ -14,7 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, Header
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
@@ -95,6 +96,11 @@ def parse_date(text: Any) -> date | None:
         return None
 
 
+def request_hash(body: dict) -> str:
+    """P11: what a booking request asked for, so a reused Idempotency-Key can be told apart from a retry."""
+    return hashlib.sha256("|".join(body[field] for field in FIELDS).encode("utf-8")).hexdigest()
+
+
 def to_http(result: BookingResult) -> JSONResponse:
     """Turns a booking answer into an HTTP status code and a JSON body (L04)."""
     if result.accepted:
@@ -161,7 +167,8 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         })
 
     @app.post("/reservations")
-    def reserve(body: Any = Body(None)) -> JSONResponse:
+    def reserve(body: Any = Body(None),
+                idempotency_key: str | None = Header(None, alias="Idempotency-Key")) -> JSONResponse:
         if not isinstance(body, dict) or not all(isinstance(body.get(field), str) and body[field] for field in FIELDS):
             return problem(400, "InvalidRequest", BODY_DETAIL)
         check_in, check_out = parse_date(body["checkIn"]), parse_date(body["checkOut"])
@@ -171,8 +178,12 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         if room is None:
             return problem(400, "UnknownRoom", f"There is no room {body['room']}.")
 
+        guest, stay = Guest(body["guestName"], body["guestEmail"]), DateRange(check_in, check_out)
         with unit_of_work() as service:
-            result = service.reserve(Guest(body["guestName"], body["guestEmail"]), room, DateRange(check_in, check_out))
+            if idempotency_key:  # P11: optional; without it, exactly the P10 behaviour
+                result = service.reserve_once(idempotency_key, request_hash(body), guest, room, stay)
+            else:
+                result = service.reserve(guest, room, stay)
         if result.accepted:
             cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
         return to_http(result)

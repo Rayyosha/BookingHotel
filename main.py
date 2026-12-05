@@ -29,7 +29,9 @@ from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.notifications.internal import EmailSender, QueuedNotificationSender
 from hotel_booking.reservations import BookingService, DateRange, Guest
-from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
+from hotel_booking.reservations.internal import (
+    InMemoryReservationStore, PostgresIdempotencyKeys, PostgresReservationStore,
+)
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
@@ -110,7 +112,9 @@ def run_api():
         # One request: a fresh store over its own session, counted for GET /stats; save what changed at the end.
         with Session(engine) as session:
             store = PostgresReservationStore(session, rooms)
-            yield BookingService(rooms, CountingReservationStore(store, stats), email, slow_step_seconds=slow_step)
+            # P11: the key store shares the session, so the key and the booking commit together.
+            yield BookingService(rooms, CountingReservationStore(store, stats), email,
+                                 slow_step_seconds=slow_step, keys=PostgresIdempotencyKeys(session))
             store.save_changes()
 
     # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.

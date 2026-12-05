@@ -15,7 +15,7 @@ from hotel_booking.notifications.internal import EmailSender
 from datetime import date
 
 from hotel_booking.reservations import BookingService, DateRange
-from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.reservations.internal import InMemoryIdempotencyKeys, InMemoryReservationStore
 from hotel_booking.rooms import Room
 
 R7 = Room("R7", "Standard")
@@ -52,7 +52,7 @@ def new_client(slow_step: float = 0, store: InMemoryReservationStore | None = No
     stats = Stats()
     store = store if store is not None else InMemoryReservationStore()
     service = BookingService([R7, R8], CountingReservationStore(store, stats), EmailSender(),
-                             slow_step_seconds=slow_step)
+                             slow_step_seconds=slow_step, keys=InMemoryIdempotencyKeys())
 
     @contextmanager
     def unit_of_work():
