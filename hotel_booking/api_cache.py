@@ -5,12 +5,15 @@ Booking and cancelling never read the cache.
 """
 from __future__ import annotations
 
+import time
 from typing import Protocol
 
 from redis import Redis
 
 TTL_SECONDS = 30
 VERSION_KEY = "availability:version"
+CHANGED_AT_KEY = "availability:changed-at"  # when a booking or a cancel last changed what is free, in ms
+CHANGED_WINDOW_SECONDS = 5                  # the same window as read-your-writes (P12)
 
 
 class KeyValueStore(Protocol):
@@ -55,5 +58,11 @@ class AvailabilityCache:
         self._store.set(key, room_numbers, TTL_SECONDS)
 
     def invalidate(self) -> None:
-        """A booking or a cancellation changed what is free: every cached search is now out of date."""
+        """A booking or a cancellation changed what is free: every cached search is now out of date.
+        It also notes when, so the next searches can skip a replica that may not have the change yet."""
         self._store.increment(VERSION_KEY)
+        self._store.set(CHANGED_AT_KEY, str(int(time.time() * 1000)), CHANGED_WINDOW_SECONDS)
+
+    def changed_at(self) -> str | None:
+        """When availability last changed (ms), if that was in the last few seconds; else None."""
+        return self._store.get(CHANGED_AT_KEY)

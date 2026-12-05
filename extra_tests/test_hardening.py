@@ -116,6 +116,31 @@ class QueueLimitTests(unittest.TestCase):
         self.assertEqual(1, failing.failed)
 
 
+class StaleCacheTests(unittest.TestCase):
+    def test_a_search_right_after_a_booking_is_not_cached_from_a_replica_that_is_behind(self):
+        from fastapi.testclient import TestClient
+        from tests.test_replica import Hotel
+        from tests.test_api import SEARCH, ONLY_R8, BOTH_FREE
+        hotel = Hotel()
+        self.assertEqual(BOTH_FREE, hotel.client.get(SEARCH).text)        # cached for 30 s
+        hotel.client.post("/reservations", json=MAYA)                      # the replica does not have it yet
+        someone_else = TestClient(hotel.client.app)                        # no cookie
+        fresh = someone_else.get(SEARCH)
+        self.assertEqual((ONLY_R8, "primary"), (fresh.text, fresh.headers["Hotel-Read-From"]))
+        self.assertEqual(ONLY_R8, someone_else.get(SEARCH).text)          # and that is what was cached
+
+    def test_without_a_recent_change_a_cache_miss_still_reads_the_replica(self):
+        from fastapi.testclient import TestClient
+        from tests.test_replica import Hotel
+        from tests.test_api import SEARCH
+        hotel = Hotel()
+        hotel.client.post("/reservations", json=MAYA)
+        hotel.catch_up()
+        hotel.later_ms = 5000  # the window after the booking has passed
+        self.assertEqual("replica", TestClient(hotel.client.app).get(
+            "/rooms/availability?checkIn=2026-11-20&checkOut=2026-11-22").headers["Hotel-Read-From"])
+
+
 class ContractTests(unittest.TestCase):
     def test_the_contract_is_served_from_any_working_folder(self):
         client = new_client()

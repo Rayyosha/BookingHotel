@@ -28,8 +28,11 @@ page answered 404 (`Hotel-Read-From: replica`).
 - The 5 s window is a guess, not a guarantee: a replica more than 5 s behind shows the guest her
   booking for 5 s and then hides it again (seen live with replay paused). Other guests may see a room
   as free for a moment; booking it still gets 409, because the rule is on the primary.
-- A search answered by a stale replica is copied into Redis for up to 30 s. Searches right after a
-  write go to the primary, which limits this, but another guest's search can still cache an old answer.
+- A search answered by a stale replica would be copied into Redis for up to 30 s. Since the
+  hardening after P12, every booking or cancel also notes in Redis when it changed availability
+  (`availability:changed-at`, 5 s), and for those 5 s every cache-miss search reads the primary;
+  measured with replay paused: the next search by another guest answered R8 only, from the primary,
+  and that is what was cached. A replica more than 5 s behind can still be cached (the same window as below).
 - The cookie is per browser: Maya on her phone after booking on her laptop reads from the replica.
 
 ## Rejected

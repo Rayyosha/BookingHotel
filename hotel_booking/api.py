@@ -106,6 +106,12 @@ def problem(status: int, title: str, detail: str, headers: dict[str, str] | None
                         headers=headers, media_type="application/problem+json")
 
 
+def latest(*times_ms: str | None) -> str | None:
+    """The latest of some millisecond times given as text (cookie, Redis), ignoring missing ones."""
+    known = [t for t in times_ms if t and t.isdigit()]
+    return max(known, key=int) if known else None
+
+
 def remember_the_write(response: Response) -> Response:
     """P12: after a write, this client reads from the primary for the next 5 s (read-your-writes)."""
     response.set_cookie(WROTE_AT_COOKIE, str(int(time.time() * 1000)), max_age=WINDOW_MS // 1000,
@@ -217,7 +223,11 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
             free = [room for room in rooms if room.number in numbers]
         else:
             stats.add("cacheMisses")
-            free, source = reads.read(request.cookies.get(WROTE_AT_COOKIE), lambda service: service.find_free_rooms(stay))
+            # A copy goes into Redis for 30 s, so it must not come from a replica that is still
+            # behind a booking: right after any change, read the primary (the read-your-writes
+            # window, for everyone's searches); otherwise the replica as usual.
+            wrote_at = latest(request.cookies.get(WROTE_AT_COOKIE), cache.changed_at())
+            free, source = reads.read(wrote_at, lambda service: service.find_free_rooms(stay))
             headers[READ_FROM_HEADER] = source
             cache.set(key, ",".join(sorted(room.number for room in free)))
         # Cursor pagination (L04): the rooms after the last one the client has seen, in text order.

@@ -268,4 +268,8 @@ Found in a review after P12 and fixed (the course numbering is unchanged):
 - Idempotency keys older than 24 h are removed by every claim (index on created_at), not only when reused.
 - Ctrl+C drain waits at most HOTEL_DRAIN_SECONDS and reports what it leaves; rejected and failed
   confirmations are logged with their reservation id (R6).
+- A stale replica answer could be cached for 30 s: for 5 s after any booking or cancel, cache-miss searches
+  read the primary (`availability:changed-at` in Redis). TTL 30 s and "miss -> replica" are unchanged otherwise.
+- Addresses and login from the environment: HOTEL_DB_HOST, HOTEL_REPLICA_HOST, HOTEL_DB_NAME, HOTEL_DB_USER,
+  HOTEL_DB_PASSWORD, HOTEL_REDIS_HOST (defaults: the laptop's docker-compose.yml).
 
