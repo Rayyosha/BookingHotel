@@ -15,11 +15,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import Body, FastAPI, Header
+from fastapi import Body, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.api_reads import PrimaryOnly, Reads
 from hotel_booking.notifications import NotificationCounts
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest, Reservation, ReservationStore
 from hotel_booking.rooms import Room
@@ -80,10 +81,20 @@ class CountingReservationStore:
         return self._store.count()
 
 
-def problem(status: int, title: str, detail: str) -> JSONResponse:
+WROTE_AT_COOKIE = "hotel-wrote-at"   # P12: when this client last wrote, in ms
+READ_FROM_HEADER = "Hotel-Read-From"  # P12: primary | replica (absent when Redis answered)
+
+
+def problem(status: int, title: str, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
     """Problem details (RFC 9457): every error has the same three keys."""
     return JSONResponse({"title": title, "status": status, "detail": detail}, status,
-                        media_type="application/problem+json")
+                        headers=headers, media_type="application/problem+json")
+
+
+def reservation_json(reservation: Reservation) -> dict[str, str]:
+    return {"id": reservation.id, "guestName": reservation.guest.name, "guestEmail": reservation.guest.email,
+            "room": reservation.room.number, "checkIn": reservation.stay.check_in.isoformat(),
+            "checkOut": reservation.stay.check_out.isoformat(), "status": reservation.status.value}
 
 
 def parse_date(text: Any) -> date | None:
@@ -115,7 +126,10 @@ def to_http(result: BookingResult) -> JSONResponse:
 
 
 def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache,
-               notification_counts: NotificationCountsSource | None = None) -> FastAPI:
+               notification_counts: NotificationCountsSource | None = None,
+               reads: Reads | None = None) -> FastAPI:
+    # P12: writes always use unit_of_work (the primary); reads go where `reads` sends them.
+    reads = reads if reads is not None else PrimaryOnly(unit_of_work)
     # docs/openapi.yaml is the contract, so FastAPI must not publish one of its own.
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 
@@ -137,7 +151,8 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         return JSONResponse(answer)
 
     @app.get("/rooms/availability")
-    def find_free_rooms(checkIn: str = "", checkOut: str = "", limit: str = "20", after: str = "") -> JSONResponse:
+    def find_free_rooms(request: Request, checkIn: str = "", checkOut: str = "", limit: str = "20",
+                        after: str = "") -> JSONResponse:
         check_in, check_out = parse_date(checkIn), parse_date(checkOut)
         if check_in is None or check_out is None:
             return problem(400, "InvalidDates", DATE_DETAIL)
@@ -151,14 +166,15 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         # Cache-aside (L04): Redis first; only on a miss ask PostgreSQL, then keep a copy.
         key = cache.key(checkIn, checkOut)
         cached = cache.get(key)
+        headers: dict[str, str] = {}
         if cached is not None:
             stats.add("cacheHits")
             numbers = cached.split(",")
             free = [room for room in rooms if room.number in numbers]
         else:
             stats.add("cacheMisses")
-            with unit_of_work() as service:
-                free = service.find_free_rooms(stay)
+            free, source = reads.read(request.cookies.get(WROTE_AT_COOKIE), lambda service: service.find_free_rooms(stay))
+            headers[READ_FROM_HEADER] = source
             cache.set(key, ",".join(sorted(room.number for room in free)))
         # Cursor pagination (L04): the rooms after the last one the client has seen, in text order.
         rest = sorted((room for room in free if room.number > after), key=lambda room: room.number)
@@ -167,7 +183,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
             "checkIn": checkIn, "checkOut": checkOut,
             "rooms": [{"number": room.number, "type": room.type} for room in page],
             "next": page[-1].number if len(rest) > len(page) else None,
-        })
+        }, headers=headers)
 
     @app.post("/reservations")
     def reserve(body: Any = Body(None),
@@ -190,6 +206,16 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache:
         if result.accepted:
             cache.invalidate()  # after the unit of work: the booking is saved in PostgreSQL
         return to_http(result)
+
+    @app.get("/reservations/{reservation_id}")
+    def view(reservation_id: str, request: Request) -> JSONResponse:
+        """R5 (P12): the reservation page, read where `reads` sends it."""
+        reservation, source = reads.read(request.cookies.get(WROTE_AT_COOKIE),
+                                         lambda service: service.find(reservation_id))
+        headers = {READ_FROM_HEADER: source}
+        if reservation is None:
+            return problem(404, "NotFound", f"There is no reservation {reservation_id}.", headers)
+        return JSONResponse(reservation_json(reservation), headers=headers)
 
     @app.delete("/reservations/{reservation_id}")
     def cancel(reservation_id: str) -> Response:

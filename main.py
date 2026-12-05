@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
+from hotel_booking.api_reads import route_reads
 from hotel_booking.notifications.internal import EmailSender, QueuedNotificationSender
 from hotel_booking.reservations import BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import (
@@ -95,6 +96,11 @@ def run_api():
     # The wiring for the web app: PostgreSQL (port 15432 on this laptop) and Redis (port 6379)
     # from docker-compose.yml.
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '15432')}/hotel")
+    # P12: the read replica (docker-compose.yml publishes it on 15433). pool_pre_ping notices a
+    # connection that died while the replica was stopped; connect_timeout keeps a dead replica short.
+    replica_engine = create_engine(
+        f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_REPLICA_PORT', '15433')}/hotel",
+        pool_pre_ping=True, connect_args={"connect_timeout": 2})
     rooms = PostgresRoomCatalog(engine).all()
     # P10: the request only puts the confirmation in a bounded queue; workers send it later.
     email = QueuedNotificationSender(EmailSender(float(os.getenv("HOTEL_EMAIL_SECONDS", "0"))),
@@ -117,9 +123,17 @@ def run_api():
                                  slow_step_seconds=slow_step, keys=PostgresIdempotencyKeys(session))
             store.save_changes()
 
+    @contextmanager
+    def replica_unit_of_work():
+        # A read on the replica: nothing to save, the session only reads.
+        with Session(replica_engine) as session:
+            yield BookingService(rooms, CountingReservationStore(PostgresReservationStore(session, rooms), stats), email)
+
+    reads = route_reads(unit_of_work, replica_unit_of_work)
+
     # P09 Step 4 starts a second instance with HOTEL_PORT=5081, against the same database.
     try:
-        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, email.counts),
+        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, email.counts, reads),
                     host="localhost", port=int(os.getenv("HOTEL_PORT", "5080")))
     finally:
         # Shutdown hook (P10): uvicorn has stopped taking requests; send what is still queued.

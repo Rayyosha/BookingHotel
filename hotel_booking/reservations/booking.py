@@ -131,6 +131,10 @@ class BookingService:
         reservation.status = ReservationStatus.CANCELLED
         return True
 
+    def find(self, reservation_id: str) -> Optional[Reservation]:
+        """R5: a reservation by its id, Confirmed or Cancelled; None if there is none."""
+        return self._store.get(reservation_id)
+
     def find_free_rooms(self, stay: DateRange) -> list[Room]:
         return [
             room for room in self._rooms

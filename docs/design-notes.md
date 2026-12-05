@@ -162,3 +162,10 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
   max_slot_wal_keep_size=1GB; init.sql creates the slot `replica`.
 - Checks: pg_stat_replication -> walreceiver | streaming | async; replica pg_is_in_recovery() -> t;
   INSERT on the replica -> cannot execute INSERT in a read-only transaction; logs: started streaming WAL from primary.
+
+## Reads from the replica (the bug)
+- GET /reservations/{id} (R5), a second engine on HOTEL_REPLICA_PORT, header Hotel-Read-From: primary|replica
+  (absent when Redis answered). Cache-miss searches and the reservation page read the replica; every write goes to the primary.
+- Live: replica `pg_wal_replay_pause()` -> POST Maya 201 R101 -> GET /reservations/R101 -> 404 NotFound,
+  Hotel-Read-From: replica. After `pg_wal_replay_resume()`: 200.
+- Failing test: test_a_guest_sees_her_own_booking_while_the_replica_is_behind (200 != 404).
