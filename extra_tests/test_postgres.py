@@ -167,6 +167,15 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(["k1"], [r.key for r in rows("SELECT key FROM idempotency_keys")])  # ... and k2 released
         self.assertEqual(1, len(rows("SELECT id FROM reservations")))
 
+    def test_keys_older_than_24_hours_are_removed_by_any_claim(self):
+        with primary.begin() as connection:
+            connection.execute(text("INSERT INTO idempotency_keys (key, request_hash, created_at) VALUES "
+                                    "('old-1', 'h', now() - interval '25 hours'), ('old-2', 'h', now() - interval '30 days'), "
+                                    "('fresh', 'h', now() - interval '23 hours')"))
+        with unit_of_work() as service:
+            service.reserve_once("new", "hash-new", MAYA, room("R8"), nov(20, 22))
+        self.assertEqual(["fresh", "new"], [r.key for r in rows("SELECT key FROM idempotency_keys ORDER BY key")])
+
     def test_two_copies_of_one_request_at_the_same_moment_book_once(self):
         def book():
             with unit_of_work(slow_step=0.3) as service:

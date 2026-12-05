@@ -55,6 +55,8 @@ CREATE TABLE idempotency_keys (
     access_token   text,          -- returned again to a retry with the same key; deleted with the key
     created_at     timestamptz NOT NULL DEFAULT now()
 );
+-- Every claim deletes the keys older than 24 hours; this index finds them without reading the table.
+CREATE INDEX idempotency_keys_created_at ON idempotency_keys (created_at);
 
 -- P12: the replica's slot. The primary keeps the WAL the replica has not yet received
 -- (at most max_slot_wal_keep_size, 1 GB), so a replica that was stopped can catch up.

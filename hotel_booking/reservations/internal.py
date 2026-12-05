@@ -166,9 +166,10 @@ class PostgresIdempotencyKeys:
         self._session = session
 
     def claim(self, key: str, request_hash: str) -> Optional[ClaimedKey]:
-        # A key older than 24 hours is forgotten: the same key may start a new booking.
-        self._session.execute(text("DELETE FROM idempotency_keys WHERE key = :key "
-                                   "AND created_at < now() - interval '24 hours'"), {"key": key})
+        # Keys are kept for 24 hours. Every claim removes all keys older than that (the index on
+        # created_at keeps this cheap), so the table does not grow forever, and an old key may
+        # start a new booking.
+        self._session.execute(text("DELETE FROM idempotency_keys WHERE created_at < now() - interval '24 hours'"))
         try:
             # The primary key decides who is first. If another transaction holds this key, the
             # INSERT waits until it ends, then fails here with 23505 (or succeeds, if it released it).
