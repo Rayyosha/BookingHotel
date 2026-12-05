@@ -6,7 +6,8 @@
 
 P10: confirmations go through a bounded queue. HOTEL_EMAIL_SECONDS makes every email that slow,
 HOTEL_QUEUE_CAPACITY bounds the queue (default 10), HOTEL_WORKERS sets the senders (default 1).
-Ctrl+C drains the queue before the app exits; kill -9 does not (see docs/queue-trace.md).
+Ctrl+C drains the queue before the app exits, for at most HOTEL_DRAIN_SECONDS (default 30);
+kill -9 does not drain at all (see docs/queue-trace.md).
 
 HOTEL_TODAY=2026-11-01 lets the API accept the course's November 2026 examples (bookings must
 start today or later). Every booking answers with an accessToken: GET and DELETE need it.
@@ -22,6 +23,8 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import date
+
+import logging
 
 import uvicorn
 from redis import Redis
@@ -108,6 +111,7 @@ def run_race():
 
 
 def run_api():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
     # The wiring for the web app: PostgreSQL (port 15432 on this laptop) and Redis (port 6379)
     # from docker-compose.yml.
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '15432')}/hotel")
@@ -157,9 +161,12 @@ def run_api():
         # Shutdown hook (P10): uvicorn has stopped taking requests; send what is still queued.
         waiting = email.counts().queued
         print(f"Shutting down: draining {waiting} queued confirmation(s)...", flush=True)
-        counts = email.drain()
+        counts = email.drain(timeout_seconds=float(os.getenv("HOTEL_DRAIN_SECONDS", "30")))
         print(f"Drained: accepted {counts.accepted}, completed {counts.completed}, "
               f"rejected {counts.rejected}, queued {counts.queued}", flush=True)
+        if counts.accepted > counts.completed:
+            print(f"Not sent: {counts.accepted - counts.completed} confirmation(s) (HOTEL_DRAIN_SECONDS ran out)",
+                  flush=True)
 
 
 if __name__ == "__main__":

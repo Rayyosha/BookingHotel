@@ -73,6 +73,7 @@ curl -s -X POST -H "Content-Type: application/json" -H "Idempotency-Key: $(uuidg
 | `HOTEL_QUEUE_CAPACITY` | 10 | confirmations that may wait in the queue |
 | `HOTEL_WORKERS` | 1 | threads that send confirmations |
 | `HOTEL_EMAIL_SECONDS` | 0 | makes every (simulated) email that slow |
+| `HOTEL_DRAIN_SECONDS` | 30 | on Ctrl+C, how long to keep sending queued confirmations before giving up |
 | `HOTEL_SLOW_STEP` | 0 | seconds between the check and the save, to show the race |
 | `HOTEL_TODAY` | today | bookings must start on or after this day; `2026-11-01` replays the course's November examples |
 

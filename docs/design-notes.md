@@ -263,3 +263,9 @@ Found in a review after P12 and fixed (the course numbering is unchanged):
   and replica on a throwaway database. Removing the savepoint around the INSERT makes two of them fail.
 - README: how to run, check, configure and call the app.
 - The course suite stays 27 tests + 3 contracts = 30; extra_tests/ adds 15 (8 without Docker).
+- Search and booking asked for every reservation (`store.all()`): now `blocking(room, stay)`, one indexed
+  question per room (Index Scan on reservations_no_overlap); the GET /stats counts of P08 are unchanged.
+- Idempotency keys older than 24 h are removed by every claim (index on created_at), not only when reused.
+- Ctrl+C drain waits at most HOTEL_DRAIN_SECONDS and reports what it leaves; rejected and failed
+  confirmations are logged with their reservation id (R6).
+

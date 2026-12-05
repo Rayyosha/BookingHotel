@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -38,6 +39,7 @@ class SmsSender:
 
 
 _STOP = object()  # tells a worker to finish
+log = logging.getLogger("hotel_booking.notifications")
 
 
 class QueuedNotificationSender:
@@ -66,11 +68,16 @@ class QueuedNotificationSender:
         with self._lock:
             if self._closed:
                 self._rejected += 1
+                log.warning("Confirmation %s for %s rejected: the app is shutting down",
+                            confirmation.reservation_id, confirmation.guest_email)
                 raise ConfirmationRejected("the app is shutting down")
             try:
                 self._queue.put_nowait(confirmation)
             except queue.Full:
                 self._rejected += 1
+                # R6: the failure is recorded (here, in the log) and the booking stays.
+                log.warning("Confirmation %s for %s rejected: the queue is full (%d)",
+                            confirmation.reservation_id, confirmation.guest_email, self._queue.maxsize)
                 raise ConfirmationRejected(f"the queue already holds {self._queue.maxsize} confirmations") from None
             self._accepted += 1
 
@@ -82,9 +89,11 @@ class QueuedNotificationSender:
                     return
                 try:
                     self._sender.send_confirmation(confirmation)
-                except Exception:
+                except Exception as error:
                     with self._lock:
                         self._failed += 1  # R6: a failed message never changes the booking
+                    log.warning("Confirmation %s for %s failed: %s", confirmation.reservation_id,
+                                confirmation.guest_email, error)
                 with self._lock:
                     self._completed += 1
             finally:
@@ -101,11 +110,28 @@ class QueuedNotificationSender:
         with self._lock:
             return self._failed
 
-    def drain(self) -> NotificationCounts:
-        """Shutdown: refuse new confirmations, send every one already accepted, stop the workers."""
+    def drain(self, timeout_seconds: float | None = None) -> NotificationCounts:
+        """Shutdown: refuse new confirmations, send every one already accepted, stop the workers.
+        With a timeout it gives up when the time is over (a provider that is down must not keep the
+        app from stopping) and logs how many confirmations it is leaving unsent."""
         with self._lock:
             self._closed = True
-        self._queue.join()            # every accepted confirmation has been sent (or has failed)
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+        gave_up = False
+        # all_tasks_done shares the queue's own lock: nothing inside this block may ask the queue
+        # anything else (qsize would wait for that same lock forever).
+        with self._queue.all_tasks_done:
+            while self._queue.unfinished_tasks:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    gave_up = True
+                    break
+                self._queue.all_tasks_done.wait(remaining)
+        if gave_up:
+            counts = self.counts()
+            log.warning("Drain gave up after %.1f s: %d confirmation(s) never sent",
+                        timeout_seconds, counts.accepted - counts.completed)
+            return counts             # the workers are daemon threads: they end with the process
         for _ in self._workers:
             self._queue.put(_STOP)    # blocking put: the queue is empty now, so there is room
         for worker in self._workers:

@@ -73,6 +73,49 @@ class InputTests(unittest.TestCase):
                          (answer.status_code, answer.json()["detail"]))
 
 
+class QueueLimitTests(unittest.TestCase):
+    def test_a_drain_with_a_timeout_stops_waiting_and_says_what_is_lost(self):
+        import threading
+        from hotel_booking.notifications.internal import QueuedNotificationSender
+
+        class Hung:
+            def __init__(self):
+                self.release = threading.Event()
+
+            def send_confirmation(self, confirmation):
+                self.release.wait(5)  # a provider that does not answer
+
+        provider = Hung()
+        queued = QueuedNotificationSender(provider, capacity=10, workers=1)
+        for n in range(3):
+            queued.send_confirmation(f"confirmation {n}")
+        with self.assertLogs("hotel_booking.notifications", "WARNING") as logged:
+            counts = queued.drain(timeout_seconds=0.2)
+        provider.release.set()
+        self.assertEqual((3, 0), (counts.accepted, counts.completed))
+        self.assertIn("3 confirmation(s) never sent", logged.output[0])
+
+    def test_a_failed_and_a_rejected_confirmation_are_logged(self):
+        from datetime import date
+        from hotel_booking.notifications import Confirmation, ConfirmationRejected
+        from hotel_booking.notifications.internal import QueuedNotificationSender
+
+        class Down:
+            def send_confirmation(self, confirmation):
+                raise RuntimeError("provider is down")
+
+        failing = QueuedNotificationSender(Down(), capacity=1, workers=1)
+        r101 = Confirmation("R101", "maya@example.com", "R7", date(2026, 11, 12), date(2026, 11, 14))
+        with self.assertLogs("hotel_booking.notifications", "WARNING") as logged:
+            failing.send_confirmation(r101)
+            failing.drain()
+            with self.assertRaises(ConfirmationRejected):
+                failing.send_confirmation(r101)  # after the drain: refused
+        self.assertIn("Confirmation R101 for maya@example.com failed: provider is down", logged.output[0])
+        self.assertIn("rejected: the app is shutting down", logged.output[1])
+        self.assertEqual(1, failing.failed)
+
+
 class ContractTests(unittest.TestCase):
     def test_the_contract_is_served_from_any_working_folder(self):
         client = new_client()

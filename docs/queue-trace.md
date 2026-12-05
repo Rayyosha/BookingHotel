@@ -56,3 +56,17 @@ Confirmed in PostgreSQL, but the 11 accepted confirmations were only in the proc
 are gone, with no trace of which guests never got one. The same happens on a crash, an
 out-of-memory kill or a power cut. The drain protects only a polite stop. The fix is to write the
 confirmation to the database in the booking's own transaction (transactional outbox, P17).
+
+## After P12: a drain with a limit, and failures in the log
+A provider that never answers used to keep Ctrl+C waiting forever. Now the drain waits at most
+HOTEL_DRAIN_SECONDS (default 30) and says what it leaves. HOTEL_EMAIL_SECONDS=1, HOTEL_DRAIN_SECONDS=3,
+Ctrl+C right after the bounded burst:
+```
+Shutting down: draining 10 queued confirmation(s)...
+WARNING:     hotel_booking.notifications: Drain gave up after 3.0 s: 8 confirmation(s) never sent
+Drained: accepted 11, completed 3, rejected 19, queued 7
+Not sent: 8 confirmation(s) (HOTEL_DRAIN_SECONDS ran out)
+```
+Every rejected or failed confirmation is now a WARNING line with its reservation id and email
+(R6: the failure is recorded; 19 lines for the burst above). GET /stats keeps its four P10 counters.
+
