@@ -98,8 +98,12 @@ Booking never reads the cache: BookingService always asks PostgreSQL.
 ## Fixes tried
 1. In-process lock (InMemoryReservationStore): `python main.py --race` -> "Only one guest has R7."
 2. Second instance (`HOTEL_PORT=5081`): the lock of one process does not stop the other one -> double booking came back.
-3. `SELECT ... FOR UPDATE` on room_booking_guard: the loser waited ___ s (fill in your measurement).
-4. Optimistic version on room_booking_guard: nobody waits, the loser rolls back and does the whole booking again.
+3. `SELECT ... FOR UPDATE` on room_booking_guard (tools/p09/for_update.sql, two psql sessions, 1 s slow step):
+   the winner booked; the loser's FOR UPDATE waited 1015.6 ms, then its check saw the booking -> refused.
+4. Optimistic version on room_booking_guard (tools/p09/optimistic.sql): both read version 0; the winner's
+   `UPDATE ... WHERE version = 0` changed 1 row -> booked; the loser's changed 0 rows -> ROLLBACK, start again,
+   attempt 2 saw version 1 and the booking -> Unavailable. Nobody waited for a lock; the loser did the work twice
+   (1012 ms in all).
 5. Chosen: the exclusion constraint `reservations_no_overlap`. The database keeps the rule; SQLSTATE 23P01 on that
    constraint -> OverlapRejected -> Unavailable -> 409. Other errors (23505 duplicate id) are not hidden. ADR-003.
 
