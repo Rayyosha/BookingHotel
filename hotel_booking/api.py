@@ -106,6 +106,9 @@ def to_http(result: BookingResult) -> JSONResponse:
     if result.accepted:
         return JSONResponse({"id": result.reservation_id, "status": "Confirmed",
                              "notificationFailed": result.notification_failed}, 201)
+    if result.reason == "IdempotencyKeyReused":
+        return problem(422, "IdempotencyKeyReused",
+                       "This Idempotency-Key was already used for a different booking. Use a new key.")
     if result.reason == "Unavailable":
         return problem(409, "Unavailable", "The room is booked for at least one night of this stay.")
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")

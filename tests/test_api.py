@@ -130,6 +130,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(201, retry.status_code)
         self.assertEqual("R101", retry.json()["id"])
 
+    def test_a_key_reused_for_a_different_booking_is_refused_with_422(self):
+        client = new_client()
+        self.assertEqual(201, client.post("/reservations", json=MAYA, headers={"Idempotency-Key": "k1"}).status_code)
+        other = client.post("/reservations", json={**MAYA, "room": "R8"}, headers={"Idempotency-Key": "k1"})
+        self.assertEqual(422, other.status_code)
+        self.assertEqual("application/problem+json", other.headers["content-type"])
+        self.assertEqual("IdempotencyKeyReused", other.json()["title"])
+        self.assertEqual(ONLY_R8, client.get(SEARCH).text)  # R8 was not booked
+
 
 if __name__ == "__main__":
     unittest.main()

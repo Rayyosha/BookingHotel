@@ -113,6 +113,9 @@ class BookingService:
             raise RuntimeError("this BookingService has no idempotency key store")
         earlier = self._keys.claim(key, request_hash)
         if earlier is not None:
+            if earlier.request_hash != request_hash:
+                # The same key for a different booking: a client bug, never a retry.
+                return BookingResult(False, reason="IdempotencyKeyReused")
             return BookingResult(True, earlier.reservation_id)  # the first answer, again
         result = self.reserve(guest, room, stay)
         if result.accepted:
