@@ -176,3 +176,9 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
   replica down (OperationalError) -> primary. The failing test is green; +3 tests -> 27 tests + 3 contracts = 30. openapi 1.4.0.
 - Live, replay paused: Nora books R102 -> with her cookie 200 primary; someone else 404 replica;
   Nora after 5 s 404 replica (the window is shorter than this pause: see ADR-006).
+
+## After
+- Checks: 27 tests green (9 booking + 9 API + 3 queue + 2 retry + 4 replica), 3 import-linter contracts kept = 30
+- `docker compose ps`: db, replica, cache running; pg_stat_replication -> async; synchronous_commit -> on (async)
+- docs/replica-lag.md: lag, replica stopped, remote_apply hang and commit cost; ADR-006
+- Demo: the same nine lines; race: "Only one guest has R7."
