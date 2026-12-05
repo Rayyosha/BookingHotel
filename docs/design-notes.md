@@ -6,6 +6,40 @@ Low-level design kod yozishdan oldin qaysi sinflar (masalan, Guest, Room,
 Reservation) bo'lishini, har bir sinf qanday ma'lumot saqlashini va qanday
 metodlarga ega bo'lishini, hamda qaysi sinf qaysi sinfni chaqirishini hal qiladi.
 
+## Class diagram
+```
+Guest 1 ──── 0..* Reservation 0..* ──── 1 Room
+                    │ 1
+                    ◆ (composition)
+                    │ 1
+                 DateRange [check_in, check_out)
+
+BookingService ──uses──> ReservationStore (interface)  ──> keeps 0..* Reservation
+BookingService ──uses──> NotificationSender (interface) ──> sends 1 Confirmation per Reservation
+```
+- Room: number, type. Knows nothing about bookings.
+- DateRange: check_in, check_out, half-open `[check_in, check_out)`; `is_valid()`, `overlaps()`.
+- Reservation: id, guest, room, stay, status (Confirmed | Cancelled); `blocks(room, stay)`.
+- Notification (Confirmation): reservation id, guest email, room number, dates; sent, never stored by Reservation.
+- Composition, not inheritance: a Reservation *has* a DateRange (it lives and dies with the reservation);
+  Email and SMS senders *implement* one interface instead of inheriting from a base sender with booking code.
+
+## Booking sequence
+```
+Guest -> BookingService: reserve(Maya, R7, 12-14 Nov)
+BookingService -> DateRange: is_valid()                      false -> InvalidDates
+BookingService -> ReservationStore: all()
+BookingService -> Reservation: blocks(R7, 12-14) for each    any true -> Unavailable   ("no free room" path)
+BookingService -> ReservationStore: add(R101 Confirmed)
+BookingService -> NotificationSender: send_confirmation(R101) fails -> notification_failed, booking kept (R6)
+BookingService -> Guest: Accepted R101
+```
+Worked example: R7 is free 12-14 Nov. Maya 12-14 -> Accepted R101. Omar 13-15 -> Unavailable (the night of the 13th).
+
+## Invariant
+For every room, the Confirmed reservations' `[check_in, check_out)` ranges never overlap, and every
+reservation has check_out > check_in. (P09 makes PostgreSQL keep it: reservations_no_overlap.)
+
 # P04 design notes
 
 ## Refactoring
@@ -15,6 +49,16 @@ Must stay the same:
 - The tests: all of them still pass after every move.
 - The demo output: the same nine lines (python main.py --demo).
 - The race demo: still shows "Double booking!" (refactoring does not fix bugs).
+
+## Before / after dependencies
+```
+Before:  BookingService ──> InMemoryReservationStore (concrete)
+         BookingService ──> EmailSender (concrete)
+
+After:   BookingService ──> ReservationStore   (interface) <── InMemoryReservationStore
+         BookingService ──> NotificationSender (interface) <── EmailSender, SmsSender
+         main.py (wiring) creates the concrete classes and passes them in.
+```
 
 ## What our code breaks
 - BookingService asked for exactly ReservationStore (D: dependency inversion).
@@ -27,6 +71,16 @@ Must stay the same:
 - Demo: same output as before the refactoring
 - Race: still double-books (fixed later, in P09)
 
+# P05 design notes
+
+## Contexts on paper
+- docs/quality-scenarios.md: six stakeholders, S1-S6, each with a number in its Measure.
+- docs/contexts.md: 18 words, four contexts (Rooms, Reservations, Payments, Notifications), Same word
+  different meaning (Room, Status, Cancel), eight rule cards with one owner each, three borders.
+- docs/diagrams.drawio, page "Context map": Reservations (green) asks Rooms and Payments, announces
+  ReservationConfirmed to Notifications (five fields).
+- Code unchanged: 8 tests green.
+
 
 
 
@@ -36,6 +90,16 @@ Must stay the same:
 - Tests: 8 passing
 - Demo: the nine lines match the expected output
 - Race: still double-books (Double booking!)
+
+## Modules
+| Module | Public contract | Internal code |
+|---|---|---|
+| rooms | Room, RoomCatalog | InMemoryRoomCatalog, PostgresRoomCatalog |
+| reservations | BookingService, ReservationStore, DateRange, Guest, Reservation | InMemoryReservationStore, PostgresReservationStore |
+| payments | PaymentService, PaymentStatus (amounts in cents) | SimulatedPaymentService |
+| notifications | Confirmation, NotificationSender | EmailSender, SmsSender |
+
+main.py is the wiring: the only app file that names internal classes. docs/diagrams.drawio, page "Modules".
 
 ## Architecture rules
 1. Reservations uses only the public contracts of other modules (never their internal code).
