@@ -143,3 +143,4 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
 ## The failing retry
 - test_a_retry_after_a_lost_answer_gets_the_same_booking: Maya's answer is lost, she retries with the same key -> 409 Unavailable (her own booking blocks her). Expected 201 R101.
 - Reused key: the same Idempotency-Key with a different body -> 422 IdempotencyKeyReused (request_hash = sha256 of guestName|guestEmail|room|checkIn|checkOut).
+- Retry helper (hotel_booking/api_retry.py): with_backoff, ceiling 100 -> 200 -> ... -> 3200 ms, each wait random(0, ceiling), stops when the next wait would pass the deadline. Tests inject wait, sleep and now.
