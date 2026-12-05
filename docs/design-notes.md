@@ -250,3 +250,16 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
 - `docker compose ps`: db, replica, cache running; pg_stat_replication -> async; synchronous_commit -> on (async)
 - docs/replica-lag.md: lag, replica stopped, remote_apply hang and commit cost; ADR-006
 - Demo: the same nine lines; race: "Only one guest has R7."
+
+# After P12: hardening
+
+Found in a review after P12 and fixed (the course numbering is unchanged):
+- Anyone could read or cancel any reservation by its id: every booking now gets an accessToken (only its
+  sha256 is stored); GET and DELETE need `Authorization: Bearer <token>`, otherwise the same 404 as a missing id.
+- A stay in the past was accepted: checkIn must be today or later (HOTEL_TODAY replays the November 2026 examples).
+- Input checks: guestEmail must be an address; length limits on every field and on Idempotency-Key; at most 30 nights.
+- GET /openapi.yaml failed (500) when the app was started from another folder: the path is now absolute.
+- PostgreSQL behaviour had only manual checks: extra_tests/test_postgres.py runs it against the real primary
+  and replica on a throwaway database. Removing the savepoint around the INSERT makes two of them fail.
+- README: how to run, check, configure and call the app.
+- The course suite stays 27 tests + 3 contracts = 30; extra_tests/ adds 15 (8 without Docker).
