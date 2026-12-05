@@ -41,3 +41,13 @@ CREATE TABLE room_booking_guard (
     version integer NOT NULL DEFAULT 0
 );
 INSERT INTO room_booking_guard (room) VALUES ('R7'), ('R8');
+
+-- P11: one row per Idempotency-Key, claimed in the same transaction as the booking. Reservations owns it.
+-- The primary key decides who was first: a second request with the same key waits for the first
+-- transaction, then sees its row. Keys are kept for 24 hours.
+CREATE TABLE idempotency_keys (
+    key            text PRIMARY KEY,
+    request_hash   text NOT NULL,
+    reservation_id text,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);
