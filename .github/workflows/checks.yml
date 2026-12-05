@@ -1,0 +1,45 @@
+# Every push and pull request: the course's checks, then the integration tests on the real
+# PostgreSQL primary and replica from docker-compose.yml.
+name: checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install
+        run: python -m pip install -r requirements.txt
+
+      - name: Course tests (27)
+        run: python -m unittest -v
+
+      - name: Architecture contracts (3)
+        run: lint-imports
+
+      - name: Demo and race
+        run: |
+          python main.py --demo | tee demo.txt
+          test "$(wc -l < demo.txt)" -eq 9
+          python main.py --race | tee race.txt
+          grep -q "Only one guest has R7." race.txt
+
+      - name: Start PostgreSQL primary, replica and Redis
+        run: docker compose up -d --wait
+
+      - name: Extra tests, with the integration tests on PostgreSQL
+        run: python -m unittest discover -s extra_tests -v
+
+      - name: Docker logs on failure
+        if: failure()
+        run: docker compose logs

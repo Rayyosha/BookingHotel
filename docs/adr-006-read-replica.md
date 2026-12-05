@@ -32,7 +32,7 @@ page answered 404 (`Hotel-Read-From: replica`).
   hardening after P12, every booking or cancel also notes in Redis when it changed availability
   (`availability:changed-at`, 5 s), and for those 5 s every cache-miss search reads the primary;
   measured with replay paused: the next search by another guest answered R8 only, from the primary,
-  and that is what was cached. A replica more than 5 s behind can still be cached (the same window as below).
+  and that is what was cached. A replica more than 5 s behind can still be cached (the same 5 s window as above).
 - The cookie is per browser: Maya on her phone after booking on her laptop reads from the replica.
 
 ## Rejected

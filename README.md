@@ -35,6 +35,8 @@ lint-imports                    # the 3 architecture contracts between the modul
 python -m unittest discover -s extra_tests   # beyond the course: 15 tests (7 need Docker)
 ```
 
+GitHub Actions (`.github/workflows/checks.yml`) runs all of this, with Docker, on every push.
+
 The course counts 27 + 3 = 30 checks at the end of P12. `extra_tests/` holds the checks added
 after P12 (access tokens, input limits, and integration tests on the real PostgreSQL primary and
 replica). The integration tests build a throwaway database `hotel_test` and drop it at the end;

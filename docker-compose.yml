@@ -37,6 +37,10 @@ services:
                fi;
                chmod 700 "$$PGDATA";
                exec postgres'
+    healthcheck:                     # ready = it answers queries (after pg_basebackup on the first start)
+      test: ["CMD-SHELL", "pg_isready -h localhost -U hotel -d hotel"]
+      interval: 2s
+      retries: 60
     ports:
       - "15433:5432"                 # HOTEL_REPLICA_PORT; 5433 is taken on my Mac, like 5432
     volumes:
