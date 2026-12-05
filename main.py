@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+from urllib.parse import quote_plus
 import threading
 import time
 from contextlib import contextmanager
@@ -59,6 +60,16 @@ EXAMPLE_TODAY = date(2026, 11, 1)
 
 def nov(check_in_day, check_out_day):
     return DateRange(date(2026, 11, check_in_day), date(2026, 11, check_out_day))
+
+
+def database_url(host_variable: str, port_variable: str, default_port: str) -> str:
+    """Where a PostgreSQL server is. The defaults are the laptop's docker-compose.yml; elsewhere set
+    HOTEL_DB_HOST / HOTEL_REPLICA_HOST, the ports, HOTEL_DB_NAME, HOTEL_DB_USER and HOTEL_DB_PASSWORD."""
+    user = quote_plus(os.getenv("HOTEL_DB_USER", "hotel"))
+    password = quote_plus(os.getenv("HOTEL_DB_PASSWORD", "hotel"))  # "hotel" is for the laptop only
+    host = os.getenv(host_variable, "localhost")
+    port = os.getenv(port_variable, default_port)
+    return f"postgresql+psycopg://{user}:{password}@{host}:{port}/{os.getenv('HOTEL_DB_NAME', 'hotel')}"
 
 
 def replica_down(error: Exception) -> bool:
@@ -114,11 +125,11 @@ def run_api():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
     # The wiring for the web app: PostgreSQL (port 15432 on this laptop) and Redis (port 6379)
     # from docker-compose.yml.
-    engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '15432')}/hotel")
+    engine = create_engine(database_url("HOTEL_DB_HOST", "HOTEL_DB_PORT", "15432"))
     # P12: the read replica (docker-compose.yml publishes it on 15433). pool_pre_ping notices a
     # connection that died while the replica was stopped; connect_timeout keeps a dead replica short.
     replica_engine = create_engine(
-        f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_REPLICA_PORT', '15433')}/hotel",
+        database_url("HOTEL_REPLICA_HOST", "HOTEL_REPLICA_PORT", "15433"),
         pool_pre_ping=True, connect_args={"connect_timeout": 2})
     rooms = PostgresRoomCatalog(engine).all()
     # P10: the request only puts the confirmation in a bounded queue; workers send it later.
@@ -126,7 +137,8 @@ def run_api():
                                      capacity=int(os.getenv("HOTEL_QUEUE_CAPACITY", "10")),
                                      workers=int(os.getenv("HOTEL_WORKERS", "1")))
     stats = Stats()
-    redis = Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
+    redis = Redis(host=os.getenv("HOTEL_REDIS_HOST", "localhost"), port=int(os.getenv("HOTEL_REDIS_PORT", "6379")),
+                  decode_responses=True)
     redis.ping()  # stop here if Redis is not running
     cache = AvailabilityCache(RedisKeyValueStore(redis))
     # P09 Step 1: widens the gap between the check and the save, so the race happens on every run.

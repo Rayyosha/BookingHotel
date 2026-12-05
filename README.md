@@ -67,9 +67,10 @@ curl -s -X POST -H "Content-Type: application/json" -H "Idempotency-Key: $(uuidg
 | Variable | Default | What it does |
 |---|---|---|
 | `HOTEL_PORT` | 5080 | the API's port (a second instance: 5081) |
-| `HOTEL_DB_PORT` | 15432 | PostgreSQL primary |
-| `HOTEL_REPLICA_PORT` | 15433 | PostgreSQL read replica |
-| `HOTEL_REDIS_PORT` | 6379 | Redis |
+| `HOTEL_DB_HOST`, `HOTEL_DB_PORT` | localhost, 15432 | PostgreSQL primary |
+| `HOTEL_REPLICA_HOST`, `HOTEL_REPLICA_PORT` | localhost, 15433 | PostgreSQL read replica |
+| `HOTEL_DB_NAME`, `HOTEL_DB_USER`, `HOTEL_DB_PASSWORD` | hotel, hotel, hotel | database and login (the password is for the laptop only) |
+| `HOTEL_REDIS_HOST`, `HOTEL_REDIS_PORT` | localhost, 6379 | Redis |
 | `HOTEL_QUEUE_CAPACITY` | 10 | confirmations that may wait in the queue |
 | `HOTEL_WORKERS` | 1 | threads that send confirmations |
 | `HOTEL_EMAIL_SECONDS` | 0 | makes every (simulated) email that slow |
