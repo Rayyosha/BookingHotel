@@ -137,3 +137,8 @@ Limit of the choice: the queue lives in memory; kill -9 loses what is queued (P1
 - Burst of 30, capacity 10: {"accepted":11,"rejected":19,"completed":0,"queued":10}, all 30 bookings 201
 - Ctrl+C drains (11.1 s for 10 queued); kill -9 loses the queue
 - Demo: the same nine lines; race: "Only one guest has R7."
+
+# P11 design notes
+
+## The failing retry
+- test_a_retry_after_a_lost_answer_gets_the_same_booking: Maya's answer is lost, she retries with the same key -> 409 Unavailable (her own booking blocks her). Expected 201 R101.

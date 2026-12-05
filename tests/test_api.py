@@ -122,6 +122,14 @@ class ApiTests(unittest.TestCase):
         self.assertEqual([201, 409], [statuses["Maya"], statuses["Omar"]])
         self.assertEqual(1, sum(1 for r in store.all() if r.blocks(R7, MAYA_STAY)))
 
+    def test_a_retry_after_a_lost_answer_gets_the_same_booking(self):
+        # P11: Maya's first answer is lost on the way back; she presses Book again with the same key.
+        client = new_client()
+        client.post("/reservations", json=MAYA, headers={"Idempotency-Key": "maya-r7-1"})  # answer lost
+        retry = client.post("/reservations", json=MAYA, headers={"Idempotency-Key": "maya-r7-1"})
+        self.assertEqual(201, retry.status_code)
+        self.assertEqual("R101", retry.json()["id"])
+
 
 if __name__ == "__main__":
     unittest.main()
